@@ -44,14 +44,14 @@ def load_teacher_v2(source_dir):
         if not isinstance(expected, dict) or expected.keys() != membership.keys():
             raise ValueError(f"Row {row}: invalid result fields")
         for field, label in expected.items():
-            if label is not None and (not isinstance(label, str) or label not in membership[field]):
+            if label not in (None, "") and (not isinstance(label, str) or label not in membership[field]):
                 raise ValueError(f"Row {row}: {field} label missing from dictionary: {label!r}")
         if address in seen:
             kind = "Duplicate" if seen[address] == expected else "Conflicting"
             raise ValueError(f"{kind} address in row {row}: {address!r}")
         seen[address] = expected
         cid = str(row)
-        kind = "unsupported" if None in expected.values() else "recoverable"
+        kind = "unsupported" if any(label in (None, "") for label in expected.values()) else "recoverable"
         cases.append(EvaluationCase(cid, address, expected, ("teacher-v2-public",), cid, kind))
 
     return inventories, cases, {
@@ -113,7 +113,7 @@ def compare_teacher_v2(cases, metadata, metrics, baseline):
 
 def validate_result(result):
     if (not isinstance(result, dict) or result.keys() != set(EVALUATION_FIELDS)
-            or any(value is not None and not isinstance(value, str) for value in result.values())):
+            or any(not isinstance(value, str) for value in result.values())):
         raise ValueError(f"Invalid result: {result!r}")
 
 
@@ -135,7 +135,8 @@ def main():
     predictions, exceptions = {}, {}
     for case in cases:
         try:
-            result = matcher.identify(case.address)
+            result = {field: value if value is not None else ""
+                      for field, value in matcher.identify(case.address).items()}
             validate_result(result)
             predictions[case.id] = result
         except Exception as error:

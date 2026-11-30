@@ -78,6 +78,22 @@ class JoinedMarkerTests(unittest.TestCase):
             result(ward="Phường Minh An", province="Thành phố Huế"),
         )
 
+    def test_name_abbreviations_and_ambiguity(self):
+        matcher = AddressMatcher(streets=["Phạm Viết Chánh"], wards=["Cẩm Lệ"],
+                                 provinces=["Đà Nẵng"])
+        self.assertEqual(matcher.identify("76 Pham V Chanh P Cam L TP Da N"),
+                         result("Phạm Viết Chánh", "Cẩm Lệ", "Đà Nẵng"))
+        self.assertEqual(matcher.identify("TP Da N 76 Pham V Chanh P Cam L"),
+                         result("Phạm Viết Chánh", "Cẩm Lệ", "Đà Nẵng"))
+        self.assertEqual(matcher.identify("76 PVC P CL TP DN"),
+                         result("Phạm Viết Chánh", "Cẩm Lệ", "Đà Nẵng"))
+        self.assertEqual(matcher.identify("76 Pham V Chanh PCam L TPDa N"),
+                         result("Phạm Viết Chánh", "Cẩm Lệ", "Đà Nẵng"))
+        collision = AddressMatcher(streets=["Phạm Viết Chánh", "Phan Văn Chinh"])
+        self.assertIsNone(collision.identify("PVC")["street"])
+        self.assertEqual(matcher.identify("76 Phạm Viết Chánh Cẩm Lệ Đà Nẵng"),
+                         result("Phạm Viết Chánh", "Cẩm Lệ", "Đà Nẵng"))
+
     def test_original_offsets_including_decomposed_markers(self):
         joined = unicodedata.normalize("NFD", "Thị trấnCửa Tùng")
         address = f"74/53/2, ({joined}), TỉnhLào Cai"
@@ -122,6 +138,9 @@ class TeacherDataTests(unittest.TestCase):
             path.write_text(json.dumps([{**row, "result": result(street="le duan")}]), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "missing from dictionary"):
                 load_teacher_v2(root)
+            path.write_text(json.dumps([{**row, "result": result("", "Xã Tân Lợi", "")}]), encoding="utf-8")
+            _, blank_cases, _ = load_teacher_v2(root)
+            self.assertEqual(blank_cases[0].expectation_kind, "unsupported")
 
 
 class SubmissionTests(unittest.TestCase):
@@ -150,7 +169,7 @@ class SubmissionTests(unittest.TestCase):
             self.assertNotIn("public.json", code(book["cells"][4]))
             self.assertNotIn("pip", code(book["cells"][2]))
 
-            cases = ["", "PBình", "PMinh Ahn", "PhườngAn Phu1", "Đường3/2, Thị trấnCửa Tùng, TPHuế",
+            cases = ["", "unknown", "PBình", "PMinh Ahn", "PhườngAn Phu1", "Đường3/2, Thị trấnCửa Tùng, TPHuế",
                      "ĐườngLê Duẩn, XAn Phú, TPLào Cai", "74/53/2"]
             data_path = TEMPLATE.parent / "v2_2_level_address"
             inventories, public_cases, _ = load_teacher_v2(data_path)
@@ -158,11 +177,14 @@ class SubmissionTests(unittest.TestCase):
             for dictionaries, addresses in (
                 (DICTIONARY, cases),
                 ({field + "s": labels for field, labels in inventories.items()},
-                 [case.address for case in public_cases]),
+                 [case.address for case in public_cases] +
+                 ["76 Pham V Chanh PCam L TPDa N", "76 PVC P CL TP DN"]),
             ):
                 matcher = AddressMatcher(**dictionaries)
                 params = [dictionaries[field] for field in ("provinces", "wards", "streets")]
-                test_data.append((params, [(address, matcher.identify(address)) for address in addresses]))
+                test_data.append((params, [(address, {field: value or ""
+                                                    for field, value in matcher.identify(address).items()})
+                                           for address in addresses]))
 
             solution = next(node for node in student.body if isinstance(node, ast.ClassDef))
             constructor = next(node for node in solution.body
@@ -193,7 +215,7 @@ for exported in (py_solution, module.Solution):
             assert result == reordered.process(address) == answer, (address, result, answer)
             result["province_normalized"] = None
             assert solution.process(address) == answer
-            assert empty.process(address) == dict(street=None, ward=None, province=None)
+            assert empty.process(address) == dict(street="", ward="", province="")
         assert params == snapshot
 '''
             process = subprocess.run(

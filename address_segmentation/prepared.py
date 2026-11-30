@@ -25,7 +25,7 @@ RUNTIME_ID = None
 
 def index_key(namespace, key):
     if isinstance(key, tuple):
-        key = "\x1f".join(key)
+        key = "\x1f".join(map(str, key))
     return (namespace + "\x00" + str(key)).encode("utf-8")
 
 
@@ -187,6 +187,15 @@ class PreparedCatalog:
 
     def lookup_province_initials(self, key):
         return self._lookup("initials", key)
+
+    def lookup_abbreviation_starts(self, length, initial):
+        return self._lookup("abbr_starts", (length, initial))
+
+    def abbreviation_lengths(self, initial):
+        return self.store.get("abbr_lengths", initial, ())
+
+    def lookup_body_initials(self, text):
+        return self._lookup("body_initials", text)
 
     def window_lengths(self, key):
         return self.store.get("windows", key, ())

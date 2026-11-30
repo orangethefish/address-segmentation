@@ -32,7 +32,8 @@ class Solution:
         )
 
     def process(self, s: str):
-        return self._matcher.identify(s)
+        result = self._matcher.identify(s)
+        return {field: value if value is not None else "" for field, value in result.items()}
 
 
     # normalize.py
@@ -214,7 +215,7 @@ class Solution:
         body_start: int | None = None
 
         def __post_init__(self) -> None:
-            if self.path not in ('exact', 'folded', 'fuzzy', 'compact', 'telex', 'vni'):
+            if self.path not in ('exact', 'folded', 'abbreviation', 'fuzzy', 'compact', 'telex', 'vni'):
                 raise ValueError(f'Invalid candidate path: {self.path!r}')
             if self.start < 0 or self.end < self.start:
                 raise ValueError(f'Invalid candidate character span: [{self.start}, {self.end}]')
@@ -332,6 +333,8 @@ class Solution:
             body_exact_map: 'dict[tuple[str, ...], list[CatalogEntry]]' = {}
             body_folded_map: 'dict[tuple[str, ...], list[CatalogEntry]]' = {}
             province_initials: 'dict[str, list[CatalogEntry]]' = {}
+            abbreviation_starts: 'dict[tuple[int, str], list[CatalogEntry]]' = {}
+            body_initials: 'dict[str, list[CatalogEntry]]' = {}
             lengths: set[int] = set()
             for entry in self._entries:
                 exact_map.setdefault(entry.nfc_tokens, []).append(entry)
@@ -340,6 +343,10 @@ class Solution:
                 body_exact_map.setdefault(entry.body_nfc_tokens, []).append(entry)
                 body_folded_map.setdefault(entry.body_folded_tokens, []).append(entry)
                 lengths.add(len(entry.body_nfc_tokens))
+                if len(entry.body_folded_tokens) >= 2 and all((word.isalpha() for word in entry.body_folded_tokens)):
+                    words = entry.body_folded_tokens
+                    abbreviation_starts.setdefault((len(words), words[0][0]), []).append(entry)
+                    body_initials.setdefault(''.join((word[0] for word in words)), []).append(entry)
                 if entry.field == 'province' and len(entry.body_folded_tokens) >= 2 and all((word.isalpha() for word in entry.body_folded_tokens)):
                     initials = ''.join((word[0] for word in entry.body_folded_tokens))
                     province_initials.setdefault(initials, []).append(entry)
@@ -349,6 +356,12 @@ class Solution:
             self._body_exact_index: 'dict[tuple[str, ...], tuple[CatalogEntry, ...]]' = {k: tuple(v) for k, v in body_exact_map.items()}
             self._body_folded_index: 'dict[tuple[str, ...], tuple[CatalogEntry, ...]]' = {k: tuple(v) for k, v in body_folded_map.items()}
             self._province_initials = {k: tuple(v) for k, v in province_initials.items()}
+            self._abbreviation_starts = {k: tuple(v) for k, v in abbreviation_starts.items()}
+            self._body_initials = {k: tuple(v) for k, v in body_initials.items()}
+            abbreviation_lengths: dict[str, set[int]] = {}
+            for length, initial in abbreviation_starts:
+                abbreviation_lengths.setdefault(initial, set()).add(length)
+            self._abbreviation_lengths = {k: tuple(sorted(v)) for k, v in abbreviation_lengths.items()}
             window_lengths: dict[str, set[int]] = {}
             for words in folded_map.keys() | body_folded_map.keys():
                 window_lengths.setdefault(words[0], set()).add(len(words))
@@ -389,6 +402,17 @@ class Solution:
         def lookup_province_initials(self, text: str) -> 'tuple[CatalogEntry, ...]':
             """Return every province with these body initials; collisions remain explicit."""
             return self._province_initials.get(text, ())
+
+        def lookup_abbreviation_starts(self, length: int, initial: str) -> 'tuple[CatalogEntry, ...]':
+            """Find body names of this length beginning with an input initial."""
+            return self._abbreviation_starts.get((length, initial), ())
+
+        def abbreviation_lengths(self, initial: str) -> tuple[int, ...]:
+            return self._abbreviation_lengths.get(initial, ())
+
+        def lookup_body_initials(self, text: str) -> 'tuple[CatalogEntry, ...]':
+            """Find names by concatenated body initials, retaining collisions."""
+            return self._body_initials.get(text, ())
 
         def window_lengths(self, first_folded_token: str) -> tuple[int, ...]:
             """Only exact windows whose first token can start an indexed name or alias."""
@@ -703,6 +727,59 @@ class Solution:
             raw_candidates.append(candidate)
             if candidate.path == 'exact':
                 marked_spans_by_field[candidate.field].append(candidate.span)
+        for i, token in enumerate(tokens):
+            first = token.folded[:1]
+            if not first or not first.isalpha():
+                continue
+            for length in catalog.abbreviation_lengths(first):
+                if i + length > num_tokens:
+                    continue
+                window = tokens[i:i + length]
+                if any((any((c in address[left.end:right.start] for c in ',;\n')) for left, right in zip(window, window[1:]))):
+                    continue
+                if i + length < num_tokens and len(tokens[i + length].folded) == 1 and (tokens[i + length].folded not in Solution.MARKER_KINDS) and address[window[-1].end:tokens[i + length].start].isspace():
+                    continue
+                observed = tuple((t.folded for t in window))
+                if not all((word.isalpha() for word in observed)):
+                    continue
+                for entry in catalog.lookup_abbreviation_starts(length, first):
+                    body = entry.body_folded_tokens
+                    if not all((name.startswith(short) for name, short in zip(body, observed))):
+                        continue
+                    if observed == body:
+                        continue
+                    marker = Solution.find_preceding_marker(tokens, i, entry.field, address)
+                    if marker is not None and (not Solution.accepts_marker(entry, tokens_by_start[marker[0]].folded)):
+                        continue
+                    if not marker and (not any((name == short for name, short in zip(body, observed)))) and (length < 3):
+                        continue
+                    raw_candidates.append(Solution.Candidate(entry=entry, start=marker[0] if marker else window[0].start, end=window[-1].end, path='abbreviation', score=55.0 if marker else 40.0, context_marker=marker is not None, reasons=('name_abbreviation',)))
+            if len(token.folded) >= 2 and token.folded.isalpha():
+                for entry in catalog.lookup_body_initials(token.folded):
+                    marker = Solution.find_preceding_marker(tokens, i, entry.field, address)
+                    if marker is not None and (not Solution.accepts_marker(entry, tokens_by_start[marker[0]].folded)):
+                        continue
+                    if len(token.folded) < 3 and marker is None:
+                        continue
+                    raw_candidates.append(Solution.Candidate(entry=entry, start=marker[0] if marker else token.start, end=token.end, path='abbreviation', score=45.0 if marker else 30.0, context_marker=marker is not None, reasons=('body_initials',)))
+            for marker in Solution.joined_markers(tokens, i, address, catalog=catalog):
+                initial = marker.body.folded[:1]
+                for length in catalog.abbreviation_lengths(initial):
+                    if i + length > num_tokens:
+                        continue
+                    window = [marker.body, *tokens[i + 1:i + length]]
+                    if any((any((c in address[left.end:right.start] for c in ',;\n')) for left, right in zip(window, window[1:]))):
+                        continue
+                    observed = tuple((t.folded for t in window))
+                    if not all((word.isalpha() for word in observed)):
+                        continue
+                    for entry in catalog.lookup_abbreviation_starts(length, initial):
+                        if entry.field != marker.field or not Solution.accepts_marker(entry, marker.word):
+                            continue
+                        body = entry.body_folded_tokens
+                        if observed == body or not all((name.startswith(short) for name, short in zip(body, observed))):
+                            continue
+                        raw_candidates.append(Solution.Candidate(entry=entry, start=marker.start, end=window[-1].end, path='abbreviation', score=55.0, context_marker=True, reasons=('joined_marker', 'name_abbreviation')))
         enhanced_candidates: 'list[Candidate]' = []
         marked_street_ends = {end for _, end in marked_spans_by_field['street']}
         for cand in raw_candidates:

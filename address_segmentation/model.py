@@ -147,7 +147,7 @@ class Candidate:
     body_start: int | None = None
 
     def __post_init__(self) -> None:
-        if self.path not in ("exact", "folded", "fuzzy", "compact", "telex", "vni"):
+        if self.path not in ("exact", "folded", "abbreviation", "fuzzy", "compact", "telex", "vni"):
             raise ValueError(f"Invalid candidate path: {self.path!r}")
         if self.start < 0 or self.end < self.start:
             raise ValueError(f"Invalid candidate character span: [{self.start}, {self.end}]")

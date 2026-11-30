@@ -26,7 +26,8 @@ API = '''    def __init__(
         )
 
     def process(self, s: str):
-        return self._matcher.identify(s)
+        result = self._matcher.identify(s)
+        return {field: value if value is not None else "" for field, value in result.items()}
 '''
 
 

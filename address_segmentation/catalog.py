@@ -204,6 +204,8 @@ class Catalog:
         body_exact_map: dict[tuple[str, ...], list[CatalogEntry]] = {}
         body_folded_map: dict[tuple[str, ...], list[CatalogEntry]] = {}
         province_initials: dict[str, list[CatalogEntry]] = {}
+        abbreviation_starts: dict[tuple[int, str], list[CatalogEntry]] = {}
+        body_initials: dict[str, list[CatalogEntry]] = {}
         lengths: set[int] = set()
 
         for entry in self._entries:
@@ -215,6 +217,11 @@ class Catalog:
             body_exact_map.setdefault(entry.body_nfc_tokens, []).append(entry)
             body_folded_map.setdefault(entry.body_folded_tokens, []).append(entry)
             lengths.add(len(entry.body_nfc_tokens))
+            if (len(entry.body_folded_tokens) >= 2
+                    and all(word.isalpha() for word in entry.body_folded_tokens)):
+                words = entry.body_folded_tokens
+                abbreviation_starts.setdefault((len(words), words[0][0]), []).append(entry)
+                body_initials.setdefault("".join(word[0] for word in words), []).append(entry)
             if (entry.field == "province" and len(entry.body_folded_tokens) >= 2
                     and all(word.isalpha() for word in entry.body_folded_tokens)):
                 initials = "".join(word[0] for word in entry.body_folded_tokens)
@@ -235,6 +242,12 @@ class Catalog:
             k: tuple(v) for k, v in body_folded_map.items()
         }
         self._province_initials = {k: tuple(v) for k, v in province_initials.items()}
+        self._abbreviation_starts = {k: tuple(v) for k, v in abbreviation_starts.items()}
+        self._body_initials = {k: tuple(v) for k, v in body_initials.items()}
+        abbreviation_lengths: dict[str, set[int]] = {}
+        for length, initial in abbreviation_starts:
+            abbreviation_lengths.setdefault(initial, set()).add(length)
+        self._abbreviation_lengths = {k: tuple(sorted(v)) for k, v in abbreviation_lengths.items()}
         window_lengths: dict[str, set[int]] = {}
         for words in folded_map.keys() | body_folded_map.keys():
             window_lengths.setdefault(words[0], set()).add(len(words))
@@ -275,6 +288,17 @@ class Catalog:
     def lookup_province_initials(self, text: str) -> tuple[CatalogEntry, ...]:
         """Return every province with these body initials; collisions remain explicit."""
         return self._province_initials.get(text, ())
+
+    def lookup_abbreviation_starts(self, length: int, initial: str) -> tuple[CatalogEntry, ...]:
+        """Find body names of this length beginning with an input initial."""
+        return self._abbreviation_starts.get((length, initial), ())
+
+    def abbreviation_lengths(self, initial: str) -> tuple[int, ...]:
+        return self._abbreviation_lengths.get(initial, ())
+
+    def lookup_body_initials(self, text: str) -> tuple[CatalogEntry, ...]:
+        """Find names by concatenated body initials, retaining collisions."""
+        return self._body_initials.get(text, ())
 
     def window_lengths(self, first_folded_token: str) -> tuple[int, ...]:
         """Only exact windows whose first token can start an indexed name or alias."""

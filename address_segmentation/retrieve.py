@@ -456,6 +456,86 @@ def retrieve_candidates(
         if candidate.path == "exact":
             marked_spans_by_field[candidate.field].append(candidate.span)
 
+    # Name-body abbreviations: each observed word may be a prefix of its
+    # dictionary word. Keep every collision so selection can abstain.
+    for i, token in enumerate(tokens):
+        first = token.folded[:1]
+        if not first or not first.isalpha():
+            continue
+        for length in catalog.abbreviation_lengths(first):
+            if i + length > num_tokens:
+                continue
+            window = tokens[i:i + length]
+            if any(any(c in address[left.end:right.start] for c in ",;\n")
+                   for left, right in zip(window, window[1:])):
+                continue
+            if (i + length < num_tokens and len(tokens[i + length].folded) == 1
+                    and tokens[i + length].folded not in MARKER_KINDS
+                    and address[window[-1].end:tokens[i + length].start].isspace()):
+                continue  # Likely an unfinished or split name word.
+            observed = tuple(t.folded for t in window)
+            if not all(word.isalpha() for word in observed):
+                continue
+            for entry in catalog.lookup_abbreviation_starts(length, first):
+                body = entry.body_folded_tokens
+                if not all(name.startswith(short) for name, short in zip(body, observed)):
+                    continue
+                if observed == body:
+                    continue  # The ordinary folded path has stronger evidence.
+                marker = find_preceding_marker(tokens, i, entry.field, address)
+                if marker is not None and not accepts_marker(entry, tokens_by_start[marker[0]].folded):
+                    continue
+                # One-letter fragments need either a marker or another complete
+                # name word; three-word initials are handled below as one token.
+                if (not marker and not any(name == short for name, short in zip(body, observed))
+                        and length < 3):
+                    continue
+                raw_candidates.append(Candidate(
+                    entry=entry, start=marker[0] if marker else window[0].start,
+                    end=window[-1].end, path="abbreviation",
+                    score=55.0 if marker else 40.0,
+                    context_marker=marker is not None, reasons=("name_abbreviation",),
+                ))
+
+        if len(token.folded) >= 2 and token.folded.isalpha():
+            for entry in catalog.lookup_body_initials(token.folded):
+                marker = find_preceding_marker(tokens, i, entry.field, address)
+                if marker is not None and not accepts_marker(entry, tokens_by_start[marker[0]].folded):
+                    continue
+                if len(token.folded) < 3 and marker is None:
+                    continue
+                raw_candidates.append(Candidate(
+                    entry=entry, start=marker[0] if marker else token.start,
+                    end=token.end, path="abbreviation",
+                    score=45.0 if marker else 30.0,
+                    context_marker=marker is not None, reasons=("body_initials",),
+                ))
+
+        # Joined administrative markers may precede a shortened name word.
+        for marker in joined_markers(tokens, i, address, catalog=catalog):
+            initial = marker.body.folded[:1]
+            for length in catalog.abbreviation_lengths(initial):
+                if i + length > num_tokens:
+                    continue
+                window = [marker.body, *tokens[i + 1:i + length]]
+                if any(any(c in address[left.end:right.start] for c in ",;\n")
+                       for left, right in zip(window, window[1:])):
+                    continue
+                observed = tuple(t.folded for t in window)
+                if not all(word.isalpha() for word in observed):
+                    continue
+                for entry in catalog.lookup_abbreviation_starts(length, initial):
+                    if entry.field != marker.field or not accepts_marker(entry, marker.word):
+                        continue
+                    body = entry.body_folded_tokens
+                    if observed == body or not all(name.startswith(short) for name, short in zip(body, observed)):
+                        continue
+                    raw_candidates.append(Candidate(
+                        entry=entry, start=marker.start, end=window[-1].end,
+                        path="abbreviation", score=55.0, context_marker=True,
+                        reasons=("joined_marker", "name_abbreviation"),
+                    ))
+
     # Conjunction-marker propagation:
     # In coordinate structures like "đường X và Y", propagate marker evidence to Y
     # so unrelated competing streets remain equal and abstain deterministically.

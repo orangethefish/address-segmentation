@@ -152,11 +152,15 @@ def dictionary_records(matcher):
     for namespace, values in (("exact", catalog._exact_index), ("folded", catalog._folded_index),
                               ("body_exact", catalog._body_exact_index),
                               ("body_folded", catalog._body_folded_index),
-                              ("initials", catalog._province_initials)):
+                              ("initials", catalog._province_initials),
+                              ("abbr_starts", catalog._abbreviation_starts),
+                              ("body_initials", catalog._body_initials)):
         for key, entries in values.items():
             yield namespace, key, [entry.entry_id for entry in entries]
     for key, lengths in catalog._window_lengths.items():
         yield "windows", key, lengths
+    for key, lengths in catalog._abbreviation_lengths.items():
+        yield "abbr_lengths", key, lengths
     approx = matcher._approx_index
     if approx is not None:
         for form in approx._forms:

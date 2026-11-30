@@ -6,7 +6,7 @@ It provides a dictionary-constrained matcher with bounded typo, Telex/VNI, and w
 
 ## Teacher v2 submission
 
-The grader builds one `Solution(list_province, list_ward, list_street)` and times each `process(s)` call. On `main`, the solution indexes those three flat lists during construction and matches fields using text evidence. Each request returns a fresh dictionary with `province`, `ward`, and `street`. The grader scores exact canonical values one field at a time. Unsupported or ambiguous fields return `None` under the project's conservative policy.
+The grader builds one `Solution(list_province, list_ward, list_street)` and times each `process(s)` call. On `main`, the solution indexes those three flat lists during construction and matches fields using text evidence. Each request returns a fresh dictionary with `province`, `ward`, and `street`. The grader scores exact canonical values one field at a time. `Solution.process` returns `""` for absent, unknown, or ambiguous fields; the maintained matcher's internal API retains `None` for these states. Dictionary-derived name abbreviations cover shortened words and initials when the evidence is unambiguous.
 
 Build both files from the maintained matcher. Replace `Group_01` with your assigned group name.
 
