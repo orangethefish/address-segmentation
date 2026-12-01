@@ -1,6 +1,7 @@
 """Lossless pruning checks against an independent, unbounded OSA oracle."""
 
 from collections import Counter
+from itertools import combinations, product
 import random
 import unittest
 
@@ -28,6 +29,77 @@ def one_edit(text):
 
 
 class DenseRetrievalTests(unittest.TestCase):
+    def test_separated_damage_and_required_indels_are_pruned(self):
+        form = ApproximateIndex(Catalog(streets=['abcdefghijklmno']))._forms[0]
+        # Each pair passes the old character-count and missing-trigram-count
+        # bounds, but the missing occurrences cannot fit into two edit regions.
+        # Include both indel directions and a character-position-only rejection.
+        for query in ['acbcdefghjkelmno', 'acbdffghijklmo', 'abcdefhiklmon',
+                      'abcdhfijklmno', 'ancfdefghijklbmno', 'bacdefkghijklno']:
+            with self.subTest(query=query):
+                self.assertEqual(osa_distance_reference(query, form.folded_text), 3)
+                common = sum(min(Counter(query)[char], count)
+                             for char, count in form.character_counts)
+                self.assertLessEqual(max(len(query), form.length) - common, 2)
+                missing = sum(query.find(gram, max(0, offset - 2), offset + 5) < 0
+                              for offset, gram in enumerate(form.trigrams))
+                self.assertLessEqual(missing, 8)
+                self.assertFalse(passes_edit_bounds(query, Counter(query), form, 2))
+
+    def test_bounds_preserve_exhaustive_repeated_character_pairs(self):
+        labels = ['xyzuv' + ''.join(chars) for length in (4, 5, 6)
+                  for chars in product('ab', repeat=length)]
+        index = ApproximateIndex(Catalog(streets=labels))
+        checked = Counter()
+        for form in index._forms:
+            for query in labels:
+                distance = osa_distance_reference(query, form.folded_text)
+                for radius in (1, 2):
+                    if distance <= radius:
+                        self.assertTrue(passes_edit_bounds(query, Counter(query), form, radius),
+                                        (query, form.folded_text, radius))
+                        checked[radius] += 1
+        self.assertGreater(checked[1], 500)
+        self.assertGreater(checked[2], 4000)
+
+    def test_dense_impossible_neighbours_do_not_exhaust_the_shortlist(self):
+        query = 'abcdefghijklmno'
+        decoys = []
+        # Three distant substitutions preserve character counts. They used to
+        # fill the shortlist despite being outside the supported edit radius.
+        for positions in combinations(range(len(query)), 3):
+            if min(positions[1] - positions[0], positions[2] - positions[1]) < 4:
+                continue
+            chars = [query[i] for i in positions]
+            for rotation in (chars[1:] + chars[:1], chars[-1:] + chars[:-1]):
+                label = list(query)
+                for position, char in zip(positions, rotation):
+                    label[position] = char
+                decoys.append(''.join(label))
+        self.assertGreater(len(decoys), 64)
+        winner = 'abcdefghijklmnq'
+        labels = decoys + [winner]
+        address = 'Đường ' + query + ', Hà Nội'
+        matcher = AddressMatcher(streets=labels, provinces=['Hà Nội'])
+        result, trace = matcher.identify_with_trace(address)
+        self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        self.assertEqual(trace['budgets']['counts']['candidates_per_span'], 1)
+        self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'])
+                         .identify_with_trace(address), (result, trace))
+        ambiguous = AddressMatcher(streets=labels + ['abcdefghijklmnz'], provinces=['Hà Nội'])
+        result, trace = ambiguous.identify_with_trace(address)
+        self.assertIsNone(result['street'])
+        self.assertFalse(trace['budgets']['exhausted'])
+        for config in (MatcherConfig(max_postings=1), MatcherConfig(max_verifications=1),
+                       MatcherConfig(max_candidates_per_span=1)):
+            limited = AddressMatcher(streets=labels, provinces=['Hà Nội'], config=config)
+            result, trace = limited.identify_with_trace(address)
+            self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+            self.assertTrue(trace['budgets']['exhausted'])
+            for name, count in trace['budgets']['counts'].items():
+                self.assertLessEqual(count, trace['budgets']['limits'][name])
+
     def test_partitions_and_bounds_preserve_all_supported_edit_operations(self):
         labels = ['ababa', 'abcabc', 'abcdabc', 'abcabcab', 'abcabcabc',
                   'abcdefghij', 'abc def ghi', 'nguyen thi minh khai']

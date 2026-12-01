@@ -12,7 +12,7 @@ Stage D adds bounded, deterministic typo recovery for address components:
    trigger extended recovery windows (e.g., 'An Phú' + 'dnog' -> 'An Phú Đông').
 4. Candidate Retrieval: Chooses the smaller complete traversal of intact-block
    postings or a length bucket, bounded by `max_postings`. Safe character-count
-   and positional trigram bounds prune forms before ranking by trigram overlap.
+   and positional edit bounds prune forms before ranking by trigram overlap.
    Shortlists remain bounded by `max_candidates_per_span`.
 5. Verification: Computes thresholded OSA distance bounded by `max_verifications`
    and `max_edits`. Conservative acceptance requires length >= 5, max 1 edit
@@ -129,21 +129,46 @@ def candidate_groups(index, text: str, length: int, radius: int, fields):
     return groups
 
 
+def _passes_positional_bound(text: str, grams, size: int, delta: int, radius: int) -> bool:
+    """Cover missing target grams with the footprints of at most two OSA edits.
+
+    An untouched target gram must occur within +/-radius of its old position.
+    A swap affects at most size+1 consecutive gram starts, a deletion size,
+    and an insertion size-1. Length differences require abs(delta) indels;
+    allowing every remaining edit a swap-sized footprint is conservative.
+    With radius <= 2, the two orders below exhaust the footprint permutations.
+    """
+    missing = []
+    for offset, gram in enumerate(grams):
+        if text.find(gram, max(0, offset - radius), offset + radius + size) < 0:
+            missing.append(offset)
+            if len(missing) > (size + 1) * radius:
+                return False
+    if not missing:
+        return True
+    widths = (size if delta > 0 else size - 1,) * abs(delta)
+    widths += (size + 1,) * (radius - abs(delta))
+    for order in (widths, widths[::-1]):
+        position = 0
+        for width in order:
+            # Greedily start each footprint at the first uncovered position.
+            # Moving it left cannot cover any additional missing occurrence.
+            end = missing[position] + width
+            while position < len(missing) and missing[position] < end:
+                position += 1
+            if position == len(missing):
+                return True
+    return False
+
+
 def passes_edit_bounds(text: str, counts: Counter, form: TargetForm, radius: int) -> bool:
     """Cheap necessary conditions for OSA, never a replacement for verification."""
     common = sum(min(counts.get(char, 0), count) for char, count in form.character_counts)
     if max(len(text), form.length) - common > radius:
         return False
-    # Each edit disrupts at most four target trigram occurrences (a swap
-    # is the worst case). Every untouched occurrence remains within +/-k
-    # of its original position, including after insertions/deletions.
-    missing = 0
-    for offset, gram in enumerate(form.trigrams):
-        if text.find(gram, max(0, offset - radius), offset + radius + 3) < 0:
-            missing += 1
-            if missing > 4 * radius:
-                return False
-    return True
+    delta = form.length - len(text)
+    return (_passes_positional_bound(text, form.trigrams, 3, delta, radius)
+            and _passes_positional_bound(text, form.folded_text, 1, delta, radius))
 
 
 class ApproximateIndex:

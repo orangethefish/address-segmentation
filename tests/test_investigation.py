@@ -170,6 +170,12 @@ class InvestigationRegressions(unittest.TestCase):
             ('Thị trấn hieepj binhf phuwowcs', 'ward', 'Thị trấn Hiệp Bình Phước'),
             ('Đường nguyen udy son nam', 'street', 'Nguyễn Duy Sơn Nam'),
             ('Đường nguyen hong nguyne', 'street', 'Nguyễn Hồng Nguyên'),
+            # Positional bounds reject impossible neighbours before the cap.
+            ('Đường gnuyen thu an', 'street', 'Nguyễn Thu An'),
+            ('Đường gnuyen cong dta', 'street', 'Nguyễn Công Đạt'),
+            ('ĐNguyen Trong Tma', 'street', 'Nguyễn Trọng Tâm'),
+            ('Đường nguyen ngoc linh bca', 'street', 'Nguyễn Ngọc Linh Bắc'),
+            ('Đường pho nguyen quoc tung noi dia', 'street', 'Phố Nguyễn Quốc Tùng Nối Dài'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)

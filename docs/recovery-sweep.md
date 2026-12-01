@@ -1,6 +1,9 @@
 # Recovery sweep review — 2026-11-30
 
 This review records the pre-fix sweep. The latest
+[positional-bound recovery follow-up](../INVESTIGATION.md#positional-bound-recovery-follow-up--2026-12-01)
+reduces candidate-limit exhaustion with stronger necessary edit bounds; its
+artifacts are under `reports/recovery-sweep/positional-bounds/`. The preceding
 [dense-dictionary recovery follow-up](../INVESTIGATION.md#dense-dictionary-recovery-follow-up--2026-11-30)
 adds complete partition retrieval and safe pruning; its separate artifacts are
 under `reports/recovery-sweep/dense-retrieval/`. The preceding
