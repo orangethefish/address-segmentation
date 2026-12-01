@@ -106,6 +106,27 @@ python3.14 -m tools.benchmark --dictionary reports/scale/dictionary.json --cases
 
 Evaluation reports separate wrong labels, false non-null assignments, and missed matches. Use `--baseline PATH` on the evaluation command to compare case-level gains and regressions against a report for the same dictionary and cases. Synthetic datasets exercise scale and controlled behaviors and do not establish accuracy on instructor data. Generated reports are ignored by Git; reviewed stage measurements are recorded under `docs/`.
 
+For broader recovery diagnostics, sweep all eligible public dictionary labels or
+sample labels by field and name length from the scale dictionary:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/public
+python3 -m benchmarks.generate --output-dir reports/recovery-sweep/scale-data --seed 42
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/scale --per-bucket 5
+```
+
+The sweep generates every within-word adjacent transposition for selected labels,
+plus two disjoint transpositions, compact, joined-marker, Telex/VNI, and literal
+controls. `--per-bucket 0` selects all eligible labels; positive values sample up
+to that many labels per field and spaced name length with `--seed` (default 42).
+Numeric bodies are excluded. `probes.jsonl` records source labels and known
+collisions; `report.json` records predictions, stage diagnostics, budget counts,
+and three shuffled timing repetitions by default. Timings cover warm `identify`
+calls after construction, separately from trace collection. These generated
+inputs measure source-label recovery, not independently labelled accuracy:
+another returned label needs review, and the collision flags are not an exhaustive
+ambiguity oracle. See [the recovery sweep review](docs/recovery-sweep.md).
+
 The benchmark's primary timing assumes **a new script process for every address**.
 The parent measures launch through receipt of the complete stdout result line, including interpreter/imports,
 dictionary reads, all indexing, matching, and JSONL output captured from stdout.

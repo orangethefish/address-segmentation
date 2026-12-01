@@ -17,7 +17,7 @@ from address_segmentation.catalog import CatalogEntry
 from address_segmentation.matcher import AddressMatcher
 from address_segmentation.model import MatcherConfig
 
-INDEX_MAGIC = b"ASIDX002"
+INDEX_MAGIC = b"ASIDX003"
 INDEX_SLOT = struct.Struct("<QII")
 # The bundle compiler replaces this value with its source identity.
 RUNTIME_ID = None
@@ -139,6 +139,10 @@ class PreparedForm:
     def trigrams(self):
         return tuple(self._values[5])
 
+    @property
+    def character_counts(self):
+        return self._values[6]
+
 
 class PreparedMap:
     def __init__(self, store, namespace, decode=None):
@@ -201,16 +205,30 @@ class PreparedCatalog:
         return self.store.get("windows", key, ())
 
 
+class PreparedFormList:
+    """Sized posting list that loads forms only as traversal consumes them."""
+
+    def __init__(self, store, ids):
+        self.store, self.ids = store, ids
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __iter__(self):
+        return (self.store.form(i) for i in self.ids)
+
+
 class PreparedApproximateIndex:
     def __init__(self, store):
         self.store = store
         self.gram_frequency = PreparedMap(store, "frequency")
         self.postings = PreparedMap(store, "postings", self._forms)
         self.length_buckets = PreparedMap(store, "lengths", self._forms)
+        self.partitions = PreparedMap(store, "partitions", self._forms)
         self.max_length = store.metadata.get("fuzzy_max_length", float("inf"))
 
     def _forms(self, ids):
-        return (self.store.form(i) for i in ids)
+        return PreparedFormList(self.store, ids)
 
     @property
     def short_name_forms(self):

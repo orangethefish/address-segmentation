@@ -165,7 +165,9 @@ def dictionary_records(matcher):
     if approx is not None:
         for form in approx._forms:
             yield "form", form.form_id, [form.form_id, form.entry.entry_id, form.form_type,
-                                         form.folded_text, form.length, form.trigrams]
+                                         form.folded_text, form.length, form.trigrams, form.character_counts]
+        for key, forms in approx.partitions.items():
+            yield "partitions", key, [form.form_id for form in forms]
         for gram, forms in approx.postings.items():
             yield "postings", gram, [form.form_id for form in forms]
             yield "frequency", gram, len(forms)

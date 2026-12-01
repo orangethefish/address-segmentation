@@ -1,18 +1,19 @@
-"""Approximate typo recovery using Optimal String Alignment and trigram indexing.
+"""Approximate typo recovery using Optimal String Alignment and intact partitions.
 
 # Approximate Recovery Architecture (Stage D)
 
 Stage D adds bounded, deterministic typo recovery for address components:
 1. Indexing: Prepares per-entry FULL and BODY folded forms once per matcher.
-   Constructs char-trigram inverted postings lists and length buckets.
-   Maintains a tiny bounded bucket for short names (length 5..7).
+   Precomputes character counts, trigrams, length buckets and intact-block
+   postings keyed by field, length and edit radius.
 2. Spans: Extracts component windows around administrative markers and
    comma/newline-delimited segments, stripping leading house numbers.
 3. Non-Greedy Extension: Trailing unexplained name tokens after an exact prefix
    trigger extended recovery windows (e.g., 'An Phú' + 'dnog' -> 'An Phú Đông').
-4. Candidate Retrieval: Sorts query trigrams rare-first, looks up postings
-   bounded by `max_postings`, and generates shortlists up to `max_candidates_per_span`.
-   Retrieved candidates appear before distance rejection for retrieval recall diagnostics.
+4. Candidate Retrieval: Chooses the smaller complete traversal of intact-block
+   postings or a length bucket, bounded by `max_postings`. Safe character-count
+   and positional trigram bounds prune forms before ranking by trigram overlap.
+   Shortlists remain bounded by `max_candidates_per_span`.
 5. Verification: Computes thresholded OSA distance bounded by `max_verifications`
    and `max_edits`. Conservative acceptance requires length >= 5, max 1 edit
    for < 9 letters, max 2 edits for longer, and enough unchanged text.
@@ -23,7 +24,8 @@ Stage D adds bounded, deterministic typo recovery for address components:
    fields are preserved.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import Counter
 import re
 from typing import Any
 from address_segmentation.retrieve import (
@@ -56,6 +58,7 @@ class TargetForm:
     folded_text: str
     length: int
     trigrams: tuple[str, ...]
+    character_counts: tuple[tuple[str, int], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +82,68 @@ def extract_trigrams(text: str) -> tuple[str, ...]:
     if len(text) < 3:
         return ()
     return tuple(text[i : i + 3] for i in range(len(text) - 2))
+
+
+def partition_bounds(length: int, radius: int):
+    """Split a target into 2k+1 blocks; k OSA edits leave at least one intact.
+
+    A substitution/deletion affects one block, an insertion can split one,
+    and a transposition across a boundary affects at most two. An intact
+    block shifts by at most k characters. This is a recall guarantee, unlike
+    choosing a fixed number of rare trigrams.
+    """
+    parts = 2 * radius + 1
+    return tuple((length * i // parts, length * (i + 1) // parts)
+                 for i in range(parts))
+
+
+def partition_keys(text: str, length: int, radius: int, field: str):
+    """Enumerate all possible intact target blocks in a query, deterministically."""
+    for block, (start, end) in enumerate(partition_bounds(length, radius)):
+        width = end - start
+        seen = set()
+        for offset in range(max(0, start - radius), min(len(text) - width, start + radius) + 1):
+            value = text[offset:offset + width]
+            if value not in seen:
+                seen.add(value)
+                yield field, length, radius, block, value
+
+
+def candidate_groups(index, text: str, length: int, radius: int, fields):
+    """Choose the complete traversal with fewer posting visits for this length.
+
+    Common blocks can repeat a form in multiple postings. Falling back to the
+    length bucket prevents that duplication from costing more than a full scan.
+    Prepared lists expose their size without materializing forms or entries.
+    """
+    bucket = index.length_buckets.get(length, ())
+    groups, count = [], 0
+    for field in fields:
+        for key in partition_keys(text, length, radius, field):
+            group = index.partitions.get(key, ())
+            count += len(group)
+            if count >= len(bucket):
+                return (bucket,)
+            if group:
+                groups.append(group)
+    return groups
+
+
+def passes_edit_bounds(text: str, counts: Counter, form: TargetForm, radius: int) -> bool:
+    """Cheap necessary conditions for OSA, never a replacement for verification."""
+    common = sum(min(counts.get(char, 0), count) for char, count in form.character_counts)
+    if max(len(text), form.length) - common > radius:
+        return False
+    # Each edit disrupts at most four target trigram occurrences (a swap
+    # is the worst case). Every untouched occurrence remains within +/-k
+    # of its original position, including after insertions/deletions.
+    missing = 0
+    for offset, gram in enumerate(form.trigrams):
+        if text.find(gram, max(0, offset - radius), offset + radius + 3) < 0:
+            missing += 1
+            if missing > 4 * radius:
+                return False
+    return True
 
 
 class ApproximateIndex:
@@ -105,6 +170,7 @@ class ApproximateIndex:
                     folded_text=full_folded,
                     length=len(full_folded),
                     trigrams=full_grams,
+                    character_counts=tuple(Counter(full_folded).items()),
                 )
                 forms.append(tf_full)
                 form_id += 1
@@ -127,6 +193,7 @@ class ApproximateIndex:
                             folded_text=body_folded,
                             length=len(body_folded),
                             trigrams=body_grams,
+                            character_counts=tuple(Counter(body_folded).items()),
                         )
                         forms.append(tf_body)
                         form_id += 1
@@ -137,6 +204,13 @@ class ApproximateIndex:
                             postings.setdefault(g, []).append(tf_body)
 
         self._forms: tuple[TargetForm, ...] = tuple(forms)
+        partitions = {}
+        for form in forms:
+            for radius in (1, 2) if form.length >= 9 else (1,):
+                for block, (start, end) in enumerate(partition_bounds(form.length, radius)):
+                    key = (form.entry.field, form.length, radius, block, form.folded_text[start:end])
+                    partitions.setdefault(key, []).append(form)
+        self.partitions = {key: tuple(values) for key, values in partitions.items()}
         self._postings: dict[str, tuple[TargetForm, ...]] = {
             k: tuple(v) for k, v in postings.items()
         }
@@ -191,6 +265,26 @@ def extract_spans(
     candidates_by_start = {}
     for candidate in exact_candidates:
         candidates_by_start.setdefault(candidate.start, []).append(candidate)
+    ordered_candidates = sorted(exact_candidates, key=lambda c: c.start)
+    candidate_ends = []
+    for candidate in ordered_candidates:
+        candidate_ends.append(max(candidate.end, candidate_ends[-1] if candidate_ends else -1))
+
+    def incomplete_candidates(start, end, field):
+        # An embedded marker can move a recovery span's start inside an exact
+        # prefix. Suffixes can also be fragments of a damaged longer name.
+        # Query overlapping occurrences, including candidates starting earlier,
+        # without repeatedly scanning independent components in long inputs.
+        fragments = []
+        for pos in range(bisect_right(candidate_ends, start), len(ordered_candidates)):
+            candidate = ordered_candidates[pos]
+            if candidate.start >= end:
+                break
+            if (candidate.end > start
+                    and (candidate.start > start or candidate.end < end)
+                    and (field is None or candidate.field == field)):
+                fragments.append(candidate)
+        return fragments
 
     def add_span(start, words, field, prefix, marker_word, *, joined=False, literal_alternatives=()):
         nonlocal exhausted
@@ -223,19 +317,19 @@ def extract_spans(
         markers = {}
         for index in range(group_start + 1, group_end):
             previous_token = tokens[index - 1]
-            field = MARKER_FIELD_BY_ENDING.get(previous_token.folded)
-            if field is not None:
+            for field in ("province", "ward", "street"):
                 marker = find_preceding_marker(tokens, index, field, address)
                 if marker is not None:
                     marker_index = index - 1 if previous_token.start == marker[0] else index - 2
                     if marker_index >= group_start:
                         markers[marker_index] = (index, field)
+                        break
         cuts = sorted({group_start, group_end, *markers})
         for left, right in zip(cuts, cuts[1:]):
             hint = markers.get(left)
             body = hint[0] if hint else left
             if hint is None:
-                while body < right and (tokens[body].folded.replace("/", "").isdigit()
+                while body < right and (re.fullmatch(r"[0-9]+[a-z]?(?:/[0-9]+[a-z]?)*", tokens[body].folded)
                         or (tokens[body].folded == "so" and body+1 < right
                             and tokens[body+1].folded.replace("/", "").isdigit())):
                     body += 1
@@ -248,10 +342,20 @@ def extract_spans(
                 coverage_position += 1
             if covered_end >= end:
                 continue
-            prefix = next((c for c in candidates_by_start.get(start, ()) if c.end < end
-                           and (hint is None or c.field == hint[1])), None)
-            if prefix is not None:
-                suspicious.append(prefix)
+            prefixes = incomplete_candidates(start, end, hint[1] if hint else None)
+            prefix = next(iter(prefixes), None)
+            suspicious.extend(prefixes)
+            # A known literal name can begin with a marker word, e.g. Phố
+            # Nguyễn Hùng Huy + a damaged final word. Keep its full spelling
+            # available as well as the marker-stripped body; otherwise faster
+            # pruning can finish an irrelevant body search and leave the
+            # incomplete literal prefix selected.
+            literal_prefix = next((c for c in prefixes if c.start <= start
+                                   and c.entry.body_folded_tokens
+                                   and c.entry.body_folded_tokens[0] == tokens[left].folded), None)
+            if hint and literal_prefix is not None:
+                add_span(literal_prefix.start, tuple(tokens[left:right]), hint[1], literal_prefix,
+                         tokens[left].folded)
             # Each joined marker offers an alternative body view within the
             # component. Literal spans and their ordinary recovery remain viable.
             alternatives = {}
@@ -262,7 +366,7 @@ def extract_spans(
                     marker_pos = pos if marker.start == tokens[pos].start else pos - 1
                     if marker_pos >= body:
                         alternatives.setdefault(marker_pos, []).append((pos, marker))
-            for offset in dict.fromkeys((left, body)):
+            for offset in (body,):
                 words = tuple(tokens[offset:right])
                 split_forms = tuple(
                     " ".join((marker.body.folded, *(token.folded for token in tokens[pos + 1:right])))
@@ -277,13 +381,13 @@ def extract_spans(
                     if pos >= stop:
                         continue
                     joined_end = tokens[stop - 1].end
-                    matching = [c for c in candidates_by_start.get(marker.start, ())
-                                if c.field == marker.field]
-                    if any(c.end >= joined_end for c in matching):
+                    matching = candidates_by_start.get(marker.start, ())
+                    if any(c.field == marker.field and c.end >= joined_end for c in matching):
                         continue
+                    matching = incomplete_candidates(marker.start, joined_end, marker.field)
                     joined_prefix = next(iter(matching), None)
                     if joined_prefix is not None:
-                        suspicious.append(joined_prefix)
+                        suspicious.extend(matching)
                     words = (marker.body, *tokens[pos + 1:stop])
                     add_span(marker.start, words, marker.field, joined_prefix, marker.word, joined=True)
     spans.sort(key=lambda span: (span.is_extension_of is None, span.start, -(span.end-span.start), span.folded_text))
@@ -334,46 +438,39 @@ def recover_fuzzy_candidates(
                 or any(c.isdigit() for c in span_folded)):
             continue
 
-        # Extract trigrams and sort rare-first
-        span_grams = extract_trigrams(span_folded)
-        unique_grams = sorted(
-            (g for g in set(span_grams) if g in approx_index.gram_frequency),
-            key=lambda g: (approx_index.gram_frequency[g], g),
-        )[:3]  # Fixed rare-gram retrieval heuristic; recall is measured separately.
-
+        # An intact partition is guaranteed for every form within the OSA
+        # radius. Count every posting visited, including repeated form IDs;
+        # inspect each distinct form only once before shortlisting.
+        span_grams = set(extract_trigrams(span_folded))
+        observed_counts = Counter(span_folded)
         form_gram_hits: dict[TargetForm, int] = {}
-
-        # 1. Look up inverted postings
-        for g in unique_grams:
-            postings_list = approx_index.postings.get(g, ())
-            for target_form in postings_list:
-                if postings_count >= config.max_postings:
-                    postings_exhausted = True
-                    exhausted_fields.update((span.field_hint,) if span.field_hint else ("street", "ward", "province"))
+        radius = min(config.max_edits, 1 if span_len < 9 else 2)
+        seen_forms = set()
+        fields = (span.field_hint,) if span.field_hint else ("street", "ward", "province")
+        for length in range(max(5, span_len - radius), span_len + radius + 1):
+            allowed = min(radius, 1 if length < 9 else 2)
+            if abs(length - span_len) > allowed:
+                continue
+            for group in candidate_groups(approx_index, span_folded, length, allowed, fields):
+                for tf in group:
+                    if postings_count >= config.max_postings:
+                        postings_exhausted = True
+                        exhausted_fields.update(fields)
+                        break
+                    postings_count += 1
+                    if tf.form_id in seen_forms:
+                        continue
+                    seen_forms.add(tf.form_id)
+                    if ((span.field_hint is not None and tf.entry.field != span.field_hint)
+                            or (span.joined and tf.entry.has_prefix and tf.form_type != "body")
+                            or not accepts_marker(tf.entry, span.marker_word)
+                            or not passes_edit_bounds(span_folded, observed_counts, tf, allowed)):
+                        continue
+                    form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                if postings_exhausted:
                     break
-                postings_count += 1
-                # Filter by length bucket delta <= max_edits
-                if (abs(target_form.length - span_len) <= config.max_edits
-                        and (span.field_hint is None or target_form.entry.field == span.field_hint)
-                        and (not span.joined or not target_form.entry.has_prefix or target_form.form_type == "body")
-                        and accepts_marker(target_form.entry, span.marker_word)):
-                    form_gram_hits[target_form] = form_gram_hits.get(target_form, 0) + 1
             if postings_exhausted:
                 break
-
-        # 2. Short-name bucket: direct compare bounded short names (length 5..7)
-        if span_len <= 7 and not postings_exhausted:
-            for tf in approx_index.short_name_forms:
-                if postings_count >= config.max_postings:
-                    postings_exhausted = True
-                    exhausted_fields.update((span.field_hint,) if span.field_hint else ("street", "ward", "province"))
-                    break
-                postings_count += 1
-                if (abs(tf.length - span_len) <= config.max_edits
-                        and (span.field_hint is None or tf.entry.field == span.field_hint)
-                        and (not span.joined or not tf.entry.has_prefix or tf.form_type == "body")
-                        and accepts_marker(tf.entry, span.marker_word)):
-                    form_gram_hits.setdefault(tf, 0)
 
         if not form_gram_hits:
             continue

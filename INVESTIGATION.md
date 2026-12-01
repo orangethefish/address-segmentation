@@ -1,5 +1,195 @@
 # Codebase & Test-Coverage Investigation
 
+## Dense-dictionary recovery follow-up — 2026-11-30
+
+Implemented the next priority after the false-positive follow-up: reduce dense
+retrieval work without increasing operation budgets or relaxing ambiguity rules.
+
+- Each folded target form now has reusable character counts and indexed blocks
+  for the supported one- and two-edit radii. Splitting a target into `2k+1`
+  blocks guarantees that at least one remains intact after `k` OSA edits, even
+  when a transposition crosses a block boundary. Retrieval searches each block
+  within its possible displacement instead of sampling arbitrary trigrams.
+- For each target length, retrieval chooses the smaller complete traversal:
+  matching block postings or the original length bucket. This avoids regressions
+  when common blocks repeatedly retrieve the same forms. Every posting visit,
+  including duplicate form IDs, still counts against the existing budget.
+- Character-count and positional-trigram lower bounds safely reject impossible
+  forms before the candidate cap. Full thresholded OSA verification, scoring,
+  tone checks, candidate limits and exhaustion abstention remain in place.
+- A narrow span correction retains the literal spelling of an incomplete known
+  name beginning with a marker word, such as `Phố Nguyễn Hùng Huy`. Otherwise,
+  faster pruning could finish a marker-stripped search and leave that shorter
+  name selected. This does not resolve general embedded-marker interpretation.
+- Prepared dictionaries store the same blocks and counts. Sized lazy posting
+  lists allow traversal selection without materializing forms or entries.
+  The index format is now `ASIDX003`; existing prepared bundles must be rebuilt.
+
+Regression tests compare retrieval and pruning with the unbounded OSA reference
+across edit operations, boundary-crossing swaps, repeated characters, short-name
+limits and mixed edits. They also cover source/prepared/standalone parity, lazy
+posting sizes, old-index rejection, ambiguity, dictionary ordering, hard budgets,
+and the six broad-sweep probes that previously needed increased limits.
+
+### Validation and measured outcomes
+
+- **195 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  The generated standalone source and notebook were rebuilt. An additional
+  **18 scale probes** have identical predictions across the package and exported
+  submission, and identical full traces across source, prepared and bundled
+  prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, including **6,462
+  source recoveries**, zero other-label returns, zero unexpected fields and zero
+  exhausted searches.
+- **Scale sweep:** all **1,684 previous source recoveries are preserved**; **257
+  additional sources recover**, bringing the total to **1,941/3,476**. Exhausted
+  searches fall **1,395 → 658**, with zero other-label returns under exhaustion
+  and zero unexpected other-field assignments.
+- There are **587 changed scale predictions**: 241 abstentions become source
+  recoveries, 16 alternative labels become source recoveries, and 330 abstentions
+  become alternative-label returns. All 330 new alternatives have either the
+  same folded catalog body (110) or the same spelling after removing `Đường` /
+  `Phố` street aliases (220). Overall alternative-label returns rise **163 → 477**.
+  These are source-recovery diagnostics, not independently labelled accuracy;
+  canonical alias selection remains unresolved.
+- Warm identify mean/p95 are **21.4/64.3 ms** on the scale corpus and
+  **0.327/0.599 ms** on the public corpus, measured over three shuffled repetitions.
+  The preceding false-positive-fix runs recorded **50.7/139.3 ms** and
+  **0.793/1.818 ms**, respectively, with one repetition. These are separate local
+  observations, not a controlled latency guarantee. The additional index has a
+  construction cost: the scale build took **837 ms**, versus **509 ms** previously
+  (each measured once).
+
+Artifacts and case-level comparisons are under
+`reports/recovery-sweep/dense-retrieval/`. The comparison preserves the exact probe
+hashes and separates source outcomes, alias categories, budget flags and timings.
+Reproduce with the existing sweep commands, substituting this output directory.
+
+Remaining priorities are dense ambiguous shortlists (**548 candidate-limit hits**)
+and posting pressure (**194 hits**, overlapping), general embedded-marker span
+interpretation, and canonical alias policy. Broader input formats and typing
+extensions from the original audit remain open. Operation budgets were not raised.
+
+## False-positive recovery follow-up — 2026-11-30
+
+Implemented the first priority from the broad sweep below:
+
+- Province-initial retrieval now requires uppercase text without vowel accents,
+  matching the existing body-initial policy. `na`, `Na`, and `NÁ` no longer stand
+  for `Nghệ An`; `NA`, `HN`, `TPHN`, `TP. HCM`, and `ĐN` remain supported.
+  This intentionally also rejects lowercase initials after explicit markers
+  (`tp. hn`). Literal dictionary names remain case-insensitive.
+- Suspicious-name detection now checks overlapping incomplete occurrences, not
+  only candidates sharing a recovery span's start. This catches the exact prefix
+  in `Đường pho nguyen hung huy anm` even though the embedded `pho` moves the
+  recovery span forward. It also catches suffixes such as `Minh Khai` inside
+  `Đường Nguyne Thi Minh Khai` when recovery exhausts its budget.
+- Independent complete occurrences and fields remain eligible. Regression tests
+  cover separated/joined markers, comma/semicolon/newline and marker-only
+  boundaries, each operation limit, typing-only span exhaustion, initials
+  collisions, and complete occurrences of the same label elsewhere.
+
+Validation: **190 tests pass**, and teacher data remains **600/600 fields with
+zero exceptions**. The standalone source and notebook were regenerated.
+The repeated public sweep has **6,462/6,724 source recoveries**, **zero other-label
+returns**, **zero unexpected fields**, and **zero exhausted searches**. One
+previously recovered source (`gnhe na`) had relied on the rejected lowercase
+initials; one previously ambiguous source (`na giang`) now recovers. These are
+source-recovery diagnostics, not independently labelled accuracy.
+
+The repeated **3,476-probe scale sweep** preserves all **1,684 source recoveries**.
+Exactly **85 predictions change**, all from different-label returns under
+exhaustion to abstentions. Exhausted different-label returns fall **85 → 0**;
+overall different-label returns fall **248 → 163**. The **1,395 exhausted
+searches** remain unchanged, confirming that this fixes unsafe partial-name
+selection without resolving the underlying retrieval capacity problem.
+
+Artifacts are under `reports/recovery-sweep/false-positive-fix/`. The new sweeps
+use one timing repetition for behavioral comparison; no latency improvement is
+claimed. Dense-bucket retrieval, embedded-marker interpretation, and broader
+input formats remain follow-up work; operation budgets were not raised.
+
+## Broad recovery sweep follow-up — 2026-11-30
+
+The next validation priority is implemented in `tools/sweep_recovery.py`; see
+[the recovery sweep review](docs/recovery-sweep.md) for methodology, reproduction,
+per-format results and revised implementation priorities. Matcher behavior was
+not changed by this follow-up.
+
+- **Public dictionary:** 6,724 generated probes across all 467 eligible alphabetic
+  labels; 6,462 source labels recovered, one different source-field label, 261
+  abstentions, and four unexpected province assignments. No budget exhaustion.
+  All 465 compact probes pass; 2,944/3,025 single-transposition probes recover.
+- **Scale dictionary:** 3,476 probes across 196 labels sampled by field/name
+  length from the 23,800-street dictionary. **1,395 probes exhaust budgets**,
+  including compact and Telex cases. Warm identify mean/p95 are **52.6/148.0 ms**
+  over three repetitions. The seven fixed probes did not expose this breadth.
+- **Interpretation:** these are source-recovery diagnostics, not labelled accuracy.
+  Generated typos and synthetic canonical aliases can be ambiguous. Reports retain
+  collision flags, alternative returned labels, abstentions, stage diagnostics,
+  operation counts and per-case timings separately.
+- **New priority:** fix lowercase province-initial fragments and incomplete-name
+  survivors under exhaustion; then improve dense-bucket retrieval and marker-aware
+  spans before expanding less common formats. Larger budgets recovered six of
+  seven selected diagnostic failures but do not constitute a default-config fix.
+- **Validation:** 187 tests pass; teacher data remains 600/600 fields, zero
+  exceptions. Full local artifacts are under `reports/recovery-sweep/`.
+
+## Follow-up implementation review — 2026-11-30
+
+The audit below describes the **pre-fix snapshot**, not the current implementation.
+Its central retrieval, selection, compact-name, and scale-recovery findings stood on
+review. The original 170 tests passed before changes, demonstrating that those tests
+were insufficient to establish the broader input coverage claimed by the baseline.
+This follow-up implements and tests a concrete subset; it does **not** mark every
+format listed below as supported.
+
+### Implemented and verified
+
+| Finding | Current behavior / evidence |
+| --- | --- |
+| Cross-field marker leakage, including initials and abbreviations | Exact/folded/body/initial and abbreviation retrieval reject a conflicting immediately preceding field marker. District markers `Quận`/`Q`, `Huyện`/`H`, `TX`, `Thị xã` suppress following bare field candidates. |
+| Joined initials and phantom marker-word splits | `TPHCM`, `TPHN`, `PBT` work. Recognized marker words cannot seed joined splits or name abbreviations. Joined abbreviated words require a capitalized suffix. |
+| Noise words interpreted as body initials | Body initials require uppercase text without vowel accents; `Mặt tiền` and `Phường Hà Giang` no longer generate the reported false ward initials. Bare province initials score 30, below marked body initials (45). |
+| Street prefixes, marker delimiters, house suffixes | Added separated `Phố`, `Đg`, `ĐL`, `QL`, `KDC` marker evidence, colon/hyphen marker delimiters, and stripping of leading house numbers such as `12A` and `103/4/2A` during recovery. `Thành phố` retains province meaning. These aliases do not yet rewrite full canonical names such as `Quốc Lộ 13`. |
+| Joined marker casing | Recovery accepts a capitalized suffix after a lowercase marker and all-uppercase joins, e.g. `pMinh Ahn` and `ĐLE LOJ`. Fully lowercase joined recovery remains conservative. |
+| Numeric street / house-number collisions | Bare numeric candidates no longer compete with following named streets. Explicit street markers still support numeric streets. A numbered street after a separate house number at a component boundary (`467 Số 1`) remains supported. |
+| Incomplete suspicious-prefix abstention | All same-start suspicious prefixes are collected, including different fields; the `max_postings=1` cross-field regression abstains. |
+| Contained-name supersession | Verified recovery and name abbreviations can supersede contained prefixes or suffixes across fields while retaining independently marked cross-field competitors. Regression cases include `Nguyne Thi Minh Khai` and `Phường An Phú Đ.`. |
+| Top-K noise | A uniquely strongest candidate with no cross-field overlaps survives weaker excess candidates. Other overflow cases still conservatively abstain. |
+| Weak abbreviation fast path | Abbreviation/body-initial coverage cannot trigger the full exact fast path. |
+| Four-letter compact names | The compact gate now agrees with the index's four-letter minimum; `BồĐề`, `AnXá`, `CôTô`, `VỹDạ` recover. |
+| Three-trigram recall and scale candidate exhaustion | Replaced the incomplete three-gram sample with bounded length-bucket traversal and a safe character-count edit-distance lower bound. Only the body recovery span is needed after an explicit marker. The three reported 23,800-street probes now recover `Nguyễn Trãi`, each with 241 form visits, 1–2 distance verifications, and no exhaustion. Hard posting, verification, and candidate limits still apply. |
+| Scale benchmark blind spot | `benchmarks.generate` now also writes `recovery-cases.jsonl`, with seven fixed typo, Telex, VNI, compact, and joined-marker probes when their dictionary anchors exist. Its count and hash are recorded in the manifest. Historical `cases.jsonl` timing mixtures are unchanged. |
+
+Regression coverage lives in `tests/test_investigation.py`. The submission source and
+notebook under `Group_01/` were regenerated from the maintained package.
+
+### Validation
+
+- `python3 -m unittest discover -s tests -q`: **181 tests pass**, including the reviewed 1,000-address dataset, prepared-runtime parity, export checks, and the new regression tests.
+- `python3 -m tools.evaluate_teacher_v2 --output /tmp/investigation-teacher.json`: **600/600 fields (200/200 complete addresses), zero exceptions**.
+- All seven scale recovery probes pass; the generated standalone solution was also checked against those probes.
+- This is targeted recall validation, not a claim of exhaustive typo coverage or improved latency for every dictionary. Length-bucket traversal can visit more forms for common name lengths; budgets deliberately retain conservative abstention.
+
+To run the supplemental scale benchmark after generating the scale dataset:
+
+```sh
+python3 -m benchmarks.generate --output-dir reports/scale --seed 42
+python3 -m tools.benchmark --dictionary reports/scale/dictionary.json --cases reports/scale/recovery-cases.jsonl --output reports/scale-recovery-timing.json
+```
+
+### Still open / not resolved by this patch
+
+- Full legacy three-level interpretation, multi-dot or slash markers, multiword joined markers, full alley/building/floor prefix grammar, embedded-marker street names, attached house numbers (`123Lê`), and additional administrative types.
+- Rich alphanumeric/contraction abbreviations (`CMT8`, `QL13`, `NKK Nghĩa`), embedded street abbreviations, numeric spelling equivalences, and general lowercase joined recovery.
+- General punctuation component boundaries, markerless multi-field typo segmentation, parenthetical noise, invisible formatting characters, and intersection conjunctions beyond `và`.
+- Nonterminal/delayed Telex/VNI keys, very short typing forms, combined compact+typing, loanword tone rejection, and old/new Vietnamese tone-placement equivalence.
+- Broad public-dictionary transposition sweeps and comprehensive scale recall/latency measurement remain follow-up work. Bounded retrieval can still abstain on sufficiently dense length buckets.
+
+---
+
+
 - **Date:** 2026-11-30
 - **Scope:** Read-only audit of `address_segmentation/`, `tests/`, `benchmarks/generate.py`, `tools/`, `testcases/1/`, and `teacher-info/v2_2_level_address/`. No matcher code or tests were modified.
 - **Question:** Did the codebase and test suite prepare for as many possible user inputs as possible, and what cases might they miss?
@@ -26,7 +216,8 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
 | Existing unit tests | `python3 -m unittest discover -s tests -q` | Passed: 170 tests in 5.572s |
 | Tokenizer fast path vs. loop parity | Python sweep across Unicode `0x0..0x10FFFF` comparing `BASIC_TOKEN_PATTERN` vs. manual loop in `_token_spans` | Passed: 0 single-character discrepancies (plus verified short vs. `>=256`-char padded slices) |
 | Teacher v2 public set | Evaluated all 200 addresses in `teacher-info/v2_2_level_address/public.json` with `AddressMatcher` | Passed: 200/200 complete matches |
-| Diagnostic probes | 7 read-only Python probe runs against `AddressMatcher` using public, 23.8k-synthetic, and targeted minimal dictionaries | Confirmed all misses and bugs detailed in Sections 3–5 |
+| User dataset 1 (reviewed) | Evaluated all 1,000 addresses in `reports/user-1/cases.jsonl` with current working-tree `AddressMatcher` | Passed: 1,000/1,000 complete matches |
+| Diagnostic probes | Read-only Python probes against `AddressMatcher` using public, `testcases/1`, 23.8k-synthetic, and targeted minimal dictionaries (including 1-swap and 2-edit sweeps across public entries) | Confirmed all misses, recall drops, and bugs detailed in Sections 3–5 |
 
 ---
 
@@ -53,9 +244,15 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
     - `AddressMatcher(streets=public_streets, wards=public_wards, provinces=public_provinces).identify("Phố Ngco Khánh, P. Giảng Võ, TP Hà Nội")` → `street: None`
     - `"Kiệt 74 Vo Van Keit, Phường An Hải, Thành phố Đà Nẵng"` (against public dictionary) → `street: None`
     - `"Số nhà 56 Le Loj, Phường Bến Thành"`, `"Lô A Le Loj, Phường Bến Thành"`, `"Tầng 2 số 56 Le Loj, Phường Bến Thành"` → `street: None`
-- **Multi-dot abbreviations (`T.P.`, `T.T.`, `Ph.`, `Phg`) and slash-joined markers (`P/1`, `Đ/Lê Lợi`, `TP/HCM`)**:
-  - `_token_spans` splits at `.`, turning `"T.P."` into `("t", "p")` and `"T.T."` into `("t", "t")`. `find_preceding_marker` (`retrieve.py#L213-L270`) only inspects 2-token markers `("thành", "phố")` and `("thị", "trấn")`, so `"T.P."` falls back to 1-token `"p"` (a **ward** marker) and `"T.T."` falls back to 1-token `"t"` (a **province** marker). Thus `"T.P. Hồ Chí Mnh"` returns `province: None`, and `"Ph. Hải Tân"` / `"Phg Hải Tân"` fail to carry ward evidence (`None`).
-  - `_token_spans` (`normalize.py#L55-L88`) retains `/` between alphanumerics, making `"TP/HCM"`, `"P/1"`, and `"Đ/Lê Lợi"` single indivisible tokens that return all `None` (and `"P/Bến Thành"` only works if bare `"Bến Thành"` is unambiguous without a marker).
+  - **Additional unrecognized street/ward markers (`Đg.`, `ĐL`, `KDC`, `Đặc khu` / `ĐK`) & `ĐL` cross-field swap**:
+    - `"Đg."`/`"Đg"` (`Đường`), `"KDC"` (`Khu Dân Cư`), and `"Đặc khu"`/`"ĐK"` (2-level ward-equivalent administrative unit) are absent from `catalog.py#L31-L63` and `retrieve.py#L33-L58`.
+    - Against the public dictionary (`"Bình Dương"` is in `public_list_ward.txt`, `"Phú Lợi"` is in both `public_list_ward.txt` and `public_list_street.txt`), `"123 ĐL Bình Dương, Phường Phú Lợi, TP. HCM"` swaps the street and ward to **`street: "Phú Lợi", ward: "Bình Dương"`**.
+    - Multi-token street labels embedding `"Đường"` in `public_list_street.txt` fail when `"Số"` is omitted or `"Đường"` is abbreviated: `"Ngõ Nam Trung Đ. Trần Hưng Đạo"` → `street: "Trần Hưng Đạo"`, `"Ngõ Số 177 Đ. Quang Trung"` → `street: "Quang Trung"`, `"Hẻm 60 Đường Cách Mạng Tháng 8"` → `street: "Cách Mạng Tháng 8"`.
+- **Multi-dot abbreviations (`T.P.`, `T.T.`, `Ph.`, `Phg`), colon/hyphen marker delimiters, multiword joined markers, and slash-joined markers (`P/1`, `Đ/Lê Lợi`, `TP/HCM`)**:
+  - `_token_spans` splits at `.`, turning `"T.P."` into `("t", "p")` and `"T.T."` into `("t", "t")`. `find_preceding_marker` (`retrieve.py#L213-L270`) only inspects 2-token markers `("thành", "phố")` and `("thị", "trấn")`, so `"T.P."` falls back to 1-token `"p"` (a **ward** marker) and `"T.T."` falls back to 1-token `"t"` (a **province** marker). Thus `"T.P. Hồ Chí Mnh"` returns `province: None`, and `"Ph. Hải Tân"` / `"Phg Hải Tân"` fail to carry ward evidence (`None`). Against the public dictionary, `"T.P."`'s trailing `"p"` triggers false ward matches/ties via ward `body_initials`: **`"T.P. Lào Cai"`** → **`ward: "Lào Cai", province: None`**, while **`"T.P. CT"`**, **`"T.P. HN"`**, **`"T.P. LC"`**, **`"T.P. QT"`**, and **`"T.P. ĐN"`** all return **`None`**.
+  - `is_valid_marker_delimiter` (`retrieve.py#L208-L210`) accepts only whitespace and `.`, so colon/hyphen delimiters (`"Phường: Bến Thành"`, `"P-Bến Thành"`) lose marker evidence.
+  - Multi-word markers joined internally without spaces (`"ThànhphốĐàNẵng"`, `"ThànhphốCầnThơ"`, `"ThịtrấnCửaTùng"`) fail whenever the canonical entry has `has_prefix=False` (like all 32 provinces in `public_list_province.txt`), because `JOINED_MARKER_PATTERNS` requires `head` (`"thành"`, `"thị"`) to be a separate preceding token.
+  - `_token_spans` (`normalize.py#L55-L88`) retains `/` between alphanumerics, making `"TP/HCM"`, `"T/P Lào Cai"`, `"P/1"`, and `"Đ/Lê Lợi"` indivisible tokens that return all `None` (and `"P/Bến Thành"` only works if bare `"Bến Thành"` is unambiguous without a marker).
 - **Cross-field leakage past explicit markers**:
   - `retrieve_candidates` (`retrieve.py#L337-L440`) calls `find_preceding_marker(tokens, i, entry.field, address)` only for `entry.field`. If the preceding token is an explicit marker for a *different* field, `find_preceding_marker` returns `None`, so the bare entry is still retrieved with score `100.0`:
     - `AddressMatcher(provinces=["An Phú"]).identify("duong an phu")` → `province: "An Phú"`
@@ -74,17 +271,22 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
 
 ### 3.2 Joined Markers, Casing, Abbreviations, and Initials
 
-- **`TPHCM`, `TPHN`, `TPĐN`, `PBT` (joined marker immediately before initials)**:
+- **`TPHCM`, `TPHN`, `TPĐN`, `PBT`, `PQT`, `ĐLTK`, and joined markers followed by an abbreviated first word**:
   - `_retrieve_joined` (`retrieve.py#L139-L194`) resolves joined markers against `lookup_body_folded` and `lookup_abbreviation_starts` (`retrieve.py#L515-L537`), **never** calling `lookup_province_initials` or `lookup_body_initials`.
-  - While `"TP.HCM"` and `"TP HCM"` succeed, `"TPHCM"`, `"TPHN"`, `"TPĐN"`, `"PBT"`, and `"76 Pham V Chanh, P Ben T, TPHCM"` all return `None` for the joined-initial field.
+  - Moreover, `joined_markers(..., catalog=catalog)` (`retrieve.py#L81`) rejects any split whose suffix is absent from `catalog.window_lengths(...)` (which stores only full first words and `province_initials`, not shortened word prefixes or `body_initials`).
+  - While `"TP.HCM"` and `"TP HCM"` succeed, `"TPHCM"`, `"TPHN"`, `"TPĐN"`, `"PBT"`, `"PQT"`, `"ĐLTK"`, `"76 Pham V Chanh, P Ben T, TPHCM"`, and joined-marker + first-word abbreviations (`"PB. Thành"`, `"TPH. C. Minh"`, `"ĐNg. Trãi"`, `"ĐL. Lợi"`, `"76 Pham V Chanh, PC L, TPD N"`) all return `None` for the joined-marker field.
 - **Single-letter joined markers with non-TitleCase casing during recovery**:
   - `joined_markers` (`retrieve.py#L83, L112-L115`) requires `prefix.isupper() and suffix[0].isupper() and any(c.islower() for c in suffix[1:])` whenever `catalog is None` (used during `extract_spans`).
   - Consequently, lowercase or ALL-CAPS single-letter joined markers fail fuzzy/compact/typing recovery:
     - `"pMinh Ahn"`, `"PMINH AHN"`, `"ĐLE LOJ"`, `"Đle Loj"`, `"ĐLÊLỢI"`, `"Đlêlợi"` → all `None` (exact `"TPĐÀNẴNG"` passes via `compact` because `"tp"` has length 2).
 - **Abbreviation limitations and false-positive noise matches**:
   - `Catalog.__init__` (`catalog.py#L220-L230`) restricts `abbreviation_starts` and `body_initials` to entries where `all(word.isalpha() for word in entry.body_folded_tokens)`. Thus alphanumeric abbreviations common in Vietnam (`"QL 13"`, `"QL13"`, `"Đường Q.L. 13"` for `"Quốc Lộ 13"`; `"CMT8"`, `"Đường Cách Mạng T8"` for `"Cách Mạng Tháng 8"`) fail (`None`).
-  - Multi-word abbreviations require exact token count (`"Đường Nguyễn Minh Khai"` omitting `"Thị"` from `"Nguyễn Thị Minh Khai"` returns `None`).
-  - Conversely, `lookup_body_initials` (`retrieve.py#L500-L512`) triggers on *any* alphabetic `token.folded` with `len >= 3` regardless of lowercase or accents. On the 23,800-street synthetic dictionary (`benchmarks/generate.py`), ordinary words like `"nha"` (`"Nhà"`) matched 8 street entries (`Nguyễn Hùng An`, `Nguyễn Hải An`, etc.); any dictionary with a single unique 3-word street matching `"nha"`, `"nam"`, `"cho"`, `"ngo"`, `"pho"`, etc. will produce false positives on noise text.
+  - Multi-word abbreviations require exact token count (`"Đường Nguyễn Minh Khai"` omitting `"Thị"` from `"Nguyễn Thị Minh Khai"` returns `None`), so mixed collapsed-initial + full-word forms (`"NKK Nghĩa"`, `"NTM Khai"`), province contractions (`"QNg"` for `Quảng Ngãi`, `"ĐNẵng"`, `"HNội"`), and 2-letter dot-separated province initials without `TP.` (`"H.N"`, `"Đ.N"` when `"HN"` and `"ĐN"` succeed) all return `None`.
+  - Trailing 1-letter non-marker tokens block valid abbreviations (`retrieve.py#L472-L475`): `"76 Pham V Chanh Q 1, P Cam L, TP Da N"` loses `street` (`None`) because `"q"` (`Quận`) is a 1-letter token outside `MARKER_KINDS`.
+  - Conversely, `lookup_body_initials` (`retrieve.py#L500-L512`) triggers on *any* alphabetic `token.folded` regardless of lowercase or accents (`len >= 3` bare, or `len >= 2` after a marker). On the 23,800-street synthetic dictionary (`benchmarks/generate.py`), ordinary words like `"nha"` (`"Nhà"`) matched 8 street entries (`Nguyễn Hùng An`, `Nguyễn Hải An`, etc.); on real dictionaries with unique matches, ordinary words and person/unlisted names produce concrete false positives:
+    - `"Bán mặt tiền, Đường Phạm Viết Chánh, TP Đà Nẵng"` / `"Mặt tiền đường Phạm Viết Chánh, TP Đà Nẵng"` (with `"Phường Mỹ An Tây"` in `wards`) → **`ward: "Phường Mỹ An Tây"`** (`"mặt"` folds to `"mat"`).
+    - `"Nhà anh Nguyễn Văn B, Phường Cẩm Lệ, TP Đà Nẵng"` (with `"Nguyễn Văn Bé"` in `public_list_street.txt`) → **`street: "Nguyễn Văn Bé"`**.
+    - `"123 Đường Lê Lợi, Phường Hà Giang, Tỉnh Tuyên Quang"` (against `public` dictionary, where `"Hà Giang"` is unlisted and only `"Hà Giang 1"`/`"Hà Giang 2"` exist) → **`ward: "Hương An"`** (from `"Phường"` + `"Hà"`/`"ha"`).
 
 ### 3.3 House Numbers, Numeric Streets, and Numeric Formatting
 
@@ -100,17 +302,23 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
     - `"123 Lê Duẩn, Quận 1, Thành phố Hồ Chí Minh"` → `street: None` (`"1"` in `"Quận 1"` ties `"Lê Duẩn"`)
     - `"12 Phố Huế, Phường Bồ Đề, Thành phố Hà Nội"` → `street: "12"` (false positive)
     - `"Số 1 Đường Le Loj, Phường Bồ Đề, Thành phố Hà Nội"` → `street: "Số 1"` (exact `100.0` house number beats fuzzy `60.0` street)
-- **Numeric formatting variations**:
+- **Numeric formatting variations & dropped `'Đ'` on alphanumeric names**:
   - Hyphen vs. slash (`"Đường 3-2"` for `"3/2"`), leading zero differences (`"Đường 03/02"`, `"P01"`, `"Phường 01"`, `"Số 461 ĐCD 5"` for `"ĐCD 05"`), number-word equivalence (`"Đường 3 Tháng 2"` vs. `"3/2"`), and trailing digits merged without space (`"ĐườngSố8"`, `"PhườngHàGiang1"`) all return `None`.
+  - A numeric ward/street followed immediately by a space and another number without a comma triggers the lookahead guard at `retrieve.py#L324-L327`: `"Phường Hà Giang 1 23"` suppresses `"Hà Giang 1"` (and against `public` falls back to `ward: "Hương An"` via `"Phường Hà"`).
+  - Dropping the leading `'Đ'` on alphanumeric streets from `public_list_street.txt` (`ĐC 10`, `ĐCD 05`, `ĐX - 049`, mirroring `public.json`'s `"210 ặng Dung"` pattern) fails recovery because digits exclude them from `ApproximateIndex`: `"123 C 10, Phường Mường Lay, Tỉnh Điện Biên"`, `"123 CD 05..."`, and `"123 X - 049..."` all return `street: None`.
 
 ### 3.4 Separators, Punctuation, Comma-Less Multi-Field Inputs, and Noise
 
-- **Non-comma delimiters (`-`, `/`, `|`, full-width `，`)**:
+- **Non-comma delimiters (`-`, `/`, `|`, `.`, full-width `，`)**:
   - `COMPONENT_SEPARATOR` (`approximate.py#L39`) and exact window guards (`retrieve.py#L305`) only split on `,`, `;`, `\n`.
   - When combined with typos or compact names without explicit markers, recovery spans cross delimiters and fail:
     - `"56/33 Nam Ky Khoi Ngiha - Ben Thnah - Ho Chi Minh"` → `street: None, ward: None`
     - `"56/33 Nam Ky Khoi Ngiha | Ben Thnah | Ho Chi Minh"` → `street: None, ward: None`
     - `"56/33 Nam Ky Khoi Ngiha / Ben Thnah / Ho Chi Minh"` → `street: None, ward: None`
+    - `"123 Le Loj. Ben Thanh. Da Nang"` → `street: None`
+  - **Cross-delimiter false exact matches and unspaced slash components**:
+    - `"Phuong Vinh Nguyen - Hue"` and `"Phuong Vinh Nguyen / Hue"` (using the `test_dataset_review.py#L67` dictionary) match `"Nguyen - Hue"` / `"Nguyen / Hue"` as street `"Nguyễn Huệ"`, dropping valid `province: "Huế"` (`None`); `"Vinh Nguyen - Hue"` and `"Vinh Nguyen. Hue"` drop **both** `ward` and `province` (all `None`).
+    - Unspaced slash delimiters (`"123 Lê Lợi/Bến Thành/Hồ Chí Minh"`) make `_token_spans` fuse `"Lợi/Bến"` and `"Thành/Hồ"`, returning `None` for all three fields even with exact spelling.
 - **Comma-less, marker-less segments with typos or noise**:
   - `extract_spans` (`approximate.py#L245-L288`) only splits at `MARKER_FIELD_BY_ENDING` markers (and splits joined markers only among themselves), never cutting before exact bare matches, joined markers (`words = tokens[offset:right]`), or trailing parenthetical noise:
     - `"nguyen tria ben thanh ha noi"` (`wards=["Bến Thành"]` or with `"Phường Bến Thành"`) → `street: None`
@@ -128,7 +336,8 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
     - Probed failures: `"Đường Truongwf Sown"`, `"Đường D9u7o7ng2 Truowngf Son"`, `"Đường D9o46 Quyeen"`, `"Đường Le64 Loi5"`, `"Đường Lee Vanw Luowng"`, `"dduocwj"`, `"nguoiwf"` → `None`
     - By code inspection, standalone Telex `w` → `ư` (e.g., `hwng`, `tw`) is not in `SHAPES["telex"]`.
   - `TypingIndex.__init__` (`typing.py#L99`) skips entries with `len(key) < 4` or non-alphabetic tokens, leaving short words and alphanumeric bodies uncovered by typing recovery:
-    - Probed failures: `"TP. Hues"`, `"Huếs"`, `"Đường Hoaf"` (bare `"Hòa"`) → `None`
+    - Probed failures: `"TP. Hues"`, `"Huếs"`, `"Đường Hoaf"` (bare `"Hòa"`), `"Đường D9ao2"`, and `"Đường Ddaof"` (on `streets=["Đào", "Dào"]`) → `None`
+  - Separately, `recover_typing` (`typing.py#L128`) enforces **`5 <= len(compact)`**, dropping all **4-character** dictionary names from compact whitespace recovery even though `TypingIndex` indexed `len >= 4`: `"PhườngBồĐề"`, `"BồĐề"`, `"AnXá"`, `"CôTô"`, and `"VỹDạ"` all return `None` against the public dictionary.
   - `recover_typing` (`typing.py#L159-L169`) separates `compact` and `typing` into mutually exclusive branches, so by code inspection combined compact+typing (e.g., `"Le6Lo7i5"`, `"PhuongfBenThanh"`) is not decoded in a single pass.
 - **English/loanword plural-`s` or double-letter typos blocked by `contradicts_tone`**:
   - `public_list_street.txt` includes foreign/English entries (`"UNIS Road"`, `"Export"`), and Vietnamese street dictionaries commonly contain `"Pasteur"`, `"Yersin"`, `"Calmette"`.
@@ -136,9 +345,11 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
     - `"UNIS Roads"` → `None`
     - `"Pasteurr"` → `None`
     - `"Exports"` → `None`
-- **Old vs. new Vietnamese tone placement (`Hòa`/`Hoà`, `Thủy`/`Thuỷ`)**:
+- **Old vs. new Vietnamese tone placement (`Hòa`/`Hoà`, `Thủy`/`Thuỷ`) & `folded` vs. `compact` accent asymmetry**:
   - `public_list_ward.txt` mixes new-style (`"Thủy Xuân"`, `"Hòa Bình"`) and old-style (`"Phú Thuỷ"`), and `public_list_street.txt` mixes `"Hòa Liên 9"` and `"Hoà Mỹ 6"`, `"Đặng Thuỳ Trâm"`.
-  - Under a tone collision (`streets=["Hòa Bình", "Hóa Bình"]`), input `"Hoà Bình"` (explicit grave accent on `a`) fails `lookup_exact` (`"hoà" != "hòa"`), ties via `lookup_folded` (`"hoa binh"`), and abstains (`None`). Under `enable_fuzzy=False`, `preserves_compact_accents` (`typing.py#L68-L84`) would by inspection also reject `"PhúThủy"` against `"Phú Thuỷ"` because tone clusters sit on different base vowels.
+  - Under a tone collision (`streets=["Hòa Bình", "Hóa Bình"]`), input `"Hoà Bình"` (explicit grave accent on `a`) fails `lookup_exact` (`"hoà" != "hòa"`), ties via `lookup_folded` (`"hoa binh"`), and abstains (`None`).
+  - Verified under default settings (`enable_fuzzy=True`) against the public dictionary: compact variants **`"PhườngPhúThủy"`**, **`"PhúThủy"`**, **`"HoàBình"`**, and **`"PhườngHoàBình"`** all return **`None`** (rejected by `preserves_compact_accents` at `typing.py#L68-L84`, then dropped by `short_name_forms` hitting the 32-candidate cap in fuzzy recovery).
+  - Conversely, `retrieve.py`'s `folded` path discards `đ` (`đ` → `d`) and explicit tones: `"Đường Đao"` ties `"Đào"` vs `"Dào"` (`None`), and `"Đông Hoa"` still matches `"Dông Hoa"` via `folded` (even though `enable_fuzzy=False` blocks `"ĐôngHoa"` in `compact`).
 
 ---
 
@@ -161,6 +372,26 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
    - When `len(sorted_f) > config.top_k` (default `8`), `select_candidates` zeroes the entire field (`pruned_fields`) even when the top candidate scores `120.0` (exact + marker) and candidates #2–#9 are weak `30.0` `body_initials` noise hits. Verified probe: `"ABC BAN CAD DAD EAG GAH HAK KAL LAM, Đường Lê Lợi, Hà Nội"` returns `street: None` with `pruned_fields: ["street"]`.
 5. **Conjunction ambiguity outside `và`** (`address_segmentation/retrieve.py#L542-L570`):
    - Marker propagation checks `conj_tok.nfc in ("và", "va")`, so intersections written with `&`, `-`, or `,` (`"Góc đường Lê Lợi & Trần Hưng Đạo, Phường 1"`, `"Ngã tư đường Lê Lợi - Trần Hưng Đạo, Phường 1"`, `"Đường Lê Lợi, Trần Hưng Đạo, Phường 1"`) score `120.0` vs `100.0` and return `"Lê Lợi"` instead of abstaining.
+6. **Public-dictionary short-name `candidates_per_span=32` exhaustion and `[:3]` trigram recall misses** (`address_segmentation/approximate.py#L339-L396`, `address_segmentation/matcher.py#L182`):
+   - Even on the 566-entry public dictionary (`teacher-info/v2_2_level_address/`), `short_name_forms` (`len` 5–7) filters by `config.max_edits` (`2`) even though verification limits `len < 9` to `allowed_edits = 1`. Combined with `max_candidates_per_span` halved to `32`, a single adjacent transposition fails **48/55 (87%)** length-7 entries even with explicit field markers (e.g., `"D. Le Duna"` → `street: None`, `"candidates_per_span": True`) and **11/55** length-8 entries.
+   - Raising budgets to `max_candidates_per_span=10000` still misses **13/286** length `>= 8` 1-swap typos (`"dien iben phu"` for `Điện Biên Phủ`, `"dang uv hy"` for `Đặng Vũ Hỷ`, `"thoi na dong"` for `Thới An Đông`) and **37/117** length `>= 9` 2-edit typos solely due to `unique_grams[:3]` (even mis-matching `"thnh tnh"` (`Thanh Tịnh`) as `"Trần Nguyên Hãn"` via `body_initials("tnh")`).
+7. **Phantom `joined_markers` + `name_abbreviation` word splits** (`address_segmentation/retrieve.py#L515-L537`):
+   - Runs `joined_markers` on *every* word starting with `P`/`T`/`X`/`Đ` (including markers themselves: `"Phường"` → `P` + `hường`, `"phố"` → `P` + `hố`).
+   - Against the public dictionary, `"Thành phố Hà Nội"` generates a phantom `ward: "Hồng Hà"` (`55.0`) candidate inside `"phố Hà"`, and **`"Phường An Hia, Thành phố Đà Nẵng"`** (1-edit typo of `"An Hải"`) ties fuzzy `"An Hải"` (`55.0`) against `"Phường An"` → `ward: "Hương An"` (`55.0`), returning **`ward: None`**.
+8. **Cross-field `name_abbreviation` marker capture & missing cross-field marker guard** (`address_segmentation/retrieve.py#L461-L498`):
+   - Allows an explicit marker of one field to act as the first initial of another field's name, and retrieves bare abbreviations immediately after a different field's marker.
+   - Verified on the public dictionary: `"Đ. Ha Bogn"` returns **`ward: "Duy Hà"`** (`"Đ."` + `"Ha"`), and `"123 Đường An Lạc, Phường Hà Đông, Thành phố Hà Nội"` matches `"Hà Đông"` inside `"Phường Hà Đông"` as **`street: "Hải Đông"`** (`40.0`).
+9. **Score tie between unmarked `province_initials` (`45.0`) and marked `body_initials` (`45.0`)** (`address_segmentation/retrieve.py#L321` vs. `#L510`):
+   - Bare `province_initials` scores `45.0` — identical to `body_initials` *with* an explicit marker (`45.0`).
+   - Verified on the public dictionary: `"123 Lê Duẩn, P. CT"`, `"123 Lê Duẩn, P. QT"`, `"123 Lê Duẩn, P. HN"`, and `"123 Lê Duẩn, P. LC"` all tie against bare province initials (`Cần Thơ`, `Quảng Trị`, `Hà Nội`, `Lào Cai`) and return **`ward: None`** despite explicit `"P."` ward markers; similarly `"Đường HCM"` ties `street: "Hồ Chí Minh"` vs. `province: "Thành phố Hồ Chí Minh"` (`None`).
+10. **`abbreviation` omitted from `supersede_contained_prefixes`** (`address_segmentation/select.py#L64-L82`):
+    - Because `abbreviation` is excluded from both supersession branches, shorter exact/abbreviation fragments inside the same span override or tie longer abbreviated names:
+      - `"76 Đường Nguyễn T. Minh Khai, Phường An Phú Đông, TP. HCM"` → returns wrong **`street: "Minh Khai"`** (`100.0 > 55.0`).
+      - `"Phường An P. Đông"` and `"Phường An P. Đ."` → tie `"Phường An Phú"` at `55.0` (**`ward: None`**).
+      - `"Phường An Phú Đ."` → `"Phường An Phú"` (`115.0`) beats `"Phường An Phú Đông"` (`55.0`), returning wrong **`ward: "Phường An Phú"`**.
+11. **`_is_full_exact_fast_path` trusts weak `abbreviation`/`body_initials` coverage & `contradicts_tone` bypass on delayed `w`**:
+    - `_is_full_exact_fast_path` (`matcher.py#L73-L91`) inspects only token intervals, not `path` or score, so weak `30.0–45.0` `abbreviation`/`body_initials` matches bypass fuzzy/typing recovery (`"123 Ban, Phường Bến Thành"` with `"Bình An Nam"` in `streets` exits at `verifications: 0, postings: 0` instead of checking `"Bàn Cờ"`).
+    - `contradicts_tone` (`typing.py#L201`) checks `fold_accents(h.text) == fold_accents(canonical)`, so delayed `w` leaves `"truongw"` unequal to `"truong"`: `"Đường Truongwf Định"` bypasses tone rejection and falsely matches `"Trương Định"` via fuzzy recovery.
 
 ---
 
@@ -170,12 +401,12 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
 | --- | --- | --- |
 | Scale recovery (`benchmarks/generate.py`, `tests/test_recovery.py`) | Small 14-case recovery fixture (`tests/fixtures/recovery-cases.jsonl`) and scale exact/accentless/collision/repeated/long-noise cases | **Zero** typos, Telex/VNI, compact words, or joined markers exist in the 23,800-street scale generator (`benchmarks/generate.py#L410-L643`), leaving the `[:3]` trigram miss and `candidates_per_span=32` exhaustion untested |
 | Real-world street prefixes (`tests/test_teacher_v2.py`) | Unperturbed `public.json` (where `Phố`/`Hẻm`/`Ngõ`/`Kiệt` entries happen to be exact and damaged-letter streets happen to have `Đường` or unambiguous bodies) | Perturbed `Phố`/`Hẻm`/`Ngõ`/`Kiệt`/`Đại lộ`/`Quốc lộ` + typo/compact/shared name (`"Phố Hòa Bình"`, `"Phố Số 8"`, `"Kiệt 74 Vo Van Keit"`, `"12A Le Loj"`) |
-| Abbreviations & initials (`tests/test_teacher_v2.py`, `tests/test_dataset_review.py`) | `"TP.HCM"`, `"HCM"`, `"HN"`, `"TPDa N"`, `"PCam L"`, `"76 PVC P CL TP DN"` | `"TPHCM"`, `"TPHN"`, `"PBT"`, `"T.P. Hồ Chí Minh"`, `"P/1"`, `"QL 13"`, `"CMT8"`, and negative noise-word controls against `body_initials` |
+| Abbreviations & initials (`tests/test_teacher_v2.py`, `tests/test_dataset_review.py`) | `"TP.HCM"`, `"HCM"`, `"HN"`, `"TPDa N"`, `"PCam L"`, `"76 PVC P CL TP DN"` | `"TPHCM"`, `"TPHN"`, `"PBT"`, `"PB. Thành"`, `"T.P. Hồ Chí Minh"`, `"T.P. Lào Cai"`, `"P/1"`, `"QL 13"`, `"CMT8"`, `"NKK Nghĩa"`, `"QNg"`, `"Q 1"` trailing token, `"Phường An Hia"` / `"Đ. Ha Bogn"` / `"P. CT"` collisions, `abbreviation` supersession, and negative noise-word controls against `body_initials` |
 | Joined marker casing (`tests/test_teacher_v2.py`) | Exact lowercase `"pAn Phú"` and TitleCase recovery `"PMinh Ahn"` | Lowercase and ALL-CAPS recovery (`"pMinh Ahn"`, `"PMINH AHN"`, `"ĐLE LOJ"`, `"ĐLÊLỢI"`) |
-| Numeric streets (`tests/test_recovery_review.py`, `tests/test_dataset_review.py`) | `"1 Lê Lợi"` vs `Phường 1`; `"Số 123"` vs `Đường số 123`; `"Phường 1 2"` | Numeric streets (`"1"`, `"12"`, `"Số 1"`) in `streets` colliding with house numbers (`"12 Lê Duẩn"`, `"Số 1 Lê Duẩn"`, `"Quận 1"`), `"3-2"`, `"03/02"`, `"Phường 01"` |
-| Separators & structure (`tests/test_dataset_review.py`, `tests/test_recovery_review.py`) | `,`, `;`, `\n` boundaries; no-comma with explicit `"phuong"` marker | `-`, `/`, `\|`, `，` separators with typos; comma-less marker-less strings (`"nguyen tria ben thanh ha noi"`); attached house numbers (`"123Lê Lợi"`); cross-field marker leakage (`"Phường An"`) |
-| Supersession & budgets (`tests/test_selection.py`, `tests/test_recovery.py`) | Same-field exact/fuzzy prefix (`An Phú` vs `An Phú Đông`); 1-entry `max_postings=1` | Cross-field fuzzy supersession, first-word typo with suffix match (`"Nguyne Thi Minh Khai"`), multi-candidate `suspicious` prefix exhaustion |
-| Typing & tone rules (`tests/test_typing.py`) | Canonical Telex/VNI (`cungx`, `cung4`, `dduowcj`, `du7o7c5`), compact accents | Unikey-style tone-before-consonant / trailing shape keys (`huongwf`, `dduocwj`, `d9o46`), short `<4`-char words (`TP. Hues`), old vs. new tone placement collisions (`Hoà` vs `Hòa`/`Hóa`), English loanword plural-`s` (`UNIS Roads`) |
+| Numeric streets (`tests/test_recovery_review.py`, `tests/test_dataset_review.py`) | `"1 Lê Lợi"` vs `Phường 1`; `"Số 123"` vs `Đường số 123`; `"Phường 1 2"` | Numeric streets (`"1"`, `"12"`, `"Số 1"`) in `streets` colliding with house numbers (`"12 Lê Duẩn"`, `"Số 1 Lê Duẩn"`, `"Quận 1"`), `"3-2"`, `"03/02"`, `"Phường 01"`, `"Phường Hà Giang 1 23"`, dropped `'Đ'` on `"ĐC 10"`/`"ĐCD 05"` |
+| Separators & structure (`tests/test_dataset_review.py`, `tests/test_recovery_review.py`) | `,`, `;`, `\n` boundaries; no-comma with explicit `"phuong"` marker | `-`, `/`, `\|`, `.`, `，` separators with typos and cross-delimiter false exact matches (`"Phuong Vinh Nguyen - Hue"`, `"123 Lê Lợi/Bến Thành/Hồ Chí Minh"`); comma-less marker-less strings (`"nguyen tria ben thanh ha noi"`); attached house numbers (`"123Lê Lợi"`); cross-field marker leakage (`"Phường An"`) |
+| Supersession & budgets (`tests/test_selection.py`, `tests/test_recovery.py`) | Same-field exact/fuzzy prefix (`An Phú` vs `An Phú Đông`); 1-entry `max_postings=1` | Public-dictionary 7/8-char 1-swap recall (`48/55` failures on `D. Le Duna` etc.) and `[:3]` trigram recall, cross-field fuzzy supersession, first-word typo with suffix match (`"Nguyne Thi Minh Khai"`), multi-candidate `suspicious` prefix exhaustion |
+| Typing & tone rules (`tests/test_typing.py`) | Canonical Telex/VNI (`cungx`, `cung4`, `dduowcj`, `du7o7c5`), compact accents | Unikey-style tone-before-consonant / trailing shape keys (`huongwf`, `Truongwf`, `dduocwj`, `d9o46`), short `<4`-char words (`TP. Hues`, `D9ao2`), `4`-char compact names (`PhườngBồĐề`), old vs. new tone placement collisions & compact (`Hoà` vs `Hòa`/`Hóa`, `PhườngPhúThủy`), English loanword plural-`s` (`UNIS Roads`) |
 | Teacher v2 constructor robustness (`tests/test_teacher_v2.py`) | Reordered lists, empty lists `([], [], [])`, mutated return dicts | Unstripped blank lines in input dictionary lists (`public_list_street.txt` starts with a leading blank newline `\n`, relying on the notebook cell's `.strip()`) |
 
 ---
@@ -183,11 +414,12 @@ However, **probes against the codebase's own dictionaries and pipeline trace rev
 ## 6. Recommended Priority Next Steps (Not Yet Implemented)
 
 1. **High-impact retrieval/selection fixes**:
-   - Support initials lookup (`lookup_province_initials` / `lookup_body_initials`) inside `_retrieve_joined` so `"TPHCM"`, `"TPHN"`, `"PBT"` match.
-   - Guard bare exact/folded candidates in `retrieve_candidates` when immediately preceded by an explicit marker of a *different* field (or district marker when handling 3-level inputs), stopping `"Phường An"` → `street: "An"` and `"Quận Hoàn Kiếm"` → `ward: "Hoàn Kiếm"`.
-   - Fix `extract_spans` (`approximate.py#L251`) to collect *all* overlapping suspicious exact prefixes at `start`, and extend `supersede_contained_prefixes` (`select.py#L74`) to handle non-prefix-aligned and cross-field verified longer matches.
-   - Recognize `Phố` (and optionally strip leading `Hẻm`/`Ngõ`/`Ngách`/`Kiệt`/`Lô`/`Số nhà` + alphanumeric house numbers like `12A`, `103/4/2A`) in span extraction for recovery, and treat ` - `, ` / `, ` | ` as component split boundaries in `extract_spans`.
-2. **Scale fuzzy reliability**:
-   - Benchmark increasing/adaptive trigram coverage beyond `unique_grams[:3]` and avoid aborting recovery when the `max_candidates_per_span` cap trims low-overlap postings while a verified edit-distance-1 candidate was found (or pre-filter by length before counting postings).
+   - Support initials lookup (`lookup_province_initials` / `lookup_body_initials`) inside `_retrieve_joined` so `"TPHCM"`, `"TPHN"`, `"PBT"` match, and restrict `joined_markers` + `name_abbreviation` so ordinary/marker words (`"Phường"`, `"phố"`) are not split into false abbreviations (`"Phường An Hia"`, `"phố Hà"`).
+   - Guard bare exact/folded/abbreviated candidates in `retrieve_candidates` when immediately preceded by an explicit marker of a *different* field (or district marker when handling 3-level inputs), prevent marker tokens from seeding cross-field `name_abbreviation`, restrict `body_initials` on lowercase/accented words, and score bare `province_initials` (`30.0`) strictly below marker-supported `body_initials` (`45.0`).
+   - Fix `extract_spans` (`approximate.py#L251`) to collect *all* overlapping suspicious exact prefixes at `start`, and extend `supersede_contained_prefixes` (`select.py#L64-L82`) to include `abbreviation` as well as non-prefix-aligned and cross-field verified longer matches.
+   - Recognize `Phố`/`ĐL`/`QL`/`KDC`/`Đg.`/`Đặc khu` and multi-dot `T.P.`/`T.T.` (and optionally strip leading `Hẻm`/`Ngõ`/`Ngách`/`Kiệt`/`Lô`/`Số nhà` + alphanumeric house numbers like `12A`, `103/4/2A`) in span extraction for recovery, and treat ` - `, ` / `, ` | ` as component split boundaries in both exact retrieval and `extract_spans`.
+2. **Scale fuzzy & compact reliability**:
+   - Benchmark increasing/adaptive trigram coverage beyond `unique_grams[:3]`, filter `short_name_forms` by `allowed_edits` (`1` for `< 9` chars) instead of `config.max_edits` (`2`), and avoid aborting recovery when `max_candidates_per_span` trims low-overlap postings while a verified edit-distance-1 candidate was found (or pre-filter by length before counting postings).
+   - Lower `recover_typing`'s compact gate (`typing.py#L128`) from `5` to `4` characters (`BồĐề`, `CôTô`, `VỹDạ`) and normalize Vietnamese old/new tone-placement equivalents (`òa`/`oà`, `úy`/`uý`) consistently across retrieval and `compact`.
 3. **Regression tests**:
    - Add targeted unit cases in `tests/test_teacher_v2.py`, `tests/test_recovery.py`, and `tests/test_typing.py`, and add typo/Telex/compact/joined-marker cases to `benchmarks/generate.py` so scale runs test recovery recall as well as exact latency.

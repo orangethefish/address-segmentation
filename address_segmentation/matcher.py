@@ -7,7 +7,7 @@ AddressMatcher coordinates end-to-end identification:
 2. Retrieves exact and folded candidates using immutable catalog indexes and prefix-body logic.
 3. Fast path: full exact addresses with no suspicious tails bypass approximate search.
 4. Approximate recovery: for unmatched spans and trailing unexplained name tokens, executes
-   bounded trigram candidate retrieval and thresholded OSA verification.
+   bounded partition candidate retrieval and thresholded OSA verification.
 5. Budget monitoring: strictly respects limits on spans, postings, verifications, and candidates.
    Exhausted fuzzy searches conservatively abstain affected fields while preserving independent
    exact fields.
@@ -79,7 +79,8 @@ class AddressMatcher:
         """Check if address is completely explained by exact matches with no suspicious tails."""
         if not exact_candidates:
             return False
-        intervals = sorted((c.start, c.end) for c in exact_candidates)
+        intervals = sorted((c.start, c.end) for c in exact_candidates
+                           if c.path in ("exact", "folded") and "province_initials" not in c.reasons)
         position, covered_end = 0, -1
         for token in tokens:
             while position < len(intervals) and intervals[position][0] <= token.start:

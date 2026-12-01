@@ -16,7 +16,7 @@ Unlike single-field independent matching, joint selection evaluates complete tri
 3. **Contained Name Supersession**:
    At one occurrence, complete exact/folded names supersede contained fragments,
    preserving explicit accents and independent markers. Verified recovery can
-   extend a same-field prefix. Separate occurrences remain competitors.
+   explain contained name fragments. Separate occurrences remain competitors.
 4. **Ambiguity and Rejection Policy**:
    A field is emitted only if:
    - Exactly one canonical label appears across all combinations within `ambiguity_margin`
@@ -42,7 +42,7 @@ def supersede_contained_prefixes(candidates: list[Candidate]) -> list[Candidate]
     """Prefer complete names over their contained fragments at one occurrence.
 
     Full exact/folded names explain unmarked fragments across fields; recovered
-    names can extend a prefix within the same field. Separate occurrences and
+    names can explain contained fragments across fields. Separate occurrences and
     explicitly marked competing fields remain independent.
     """
     by_start: dict[int, list[Candidate]] = {}
@@ -71,13 +71,13 @@ def supersede_contained_prefixes(candidates: list[Candidate]) -> list[Candidate]
                             and any(large[i:i + len(small)] == small
                                     for i in range(len(large) - len(small) + 1))):
                         removed.add(id(short))
-                elif (short.field == longer.field and short.start == longer.start
-                      and longer.path in ("fuzzy", "compact", "telex", "vni")
+                elif (longer.path in ("fuzzy", "compact", "telex", "vni", "abbreviation")
                       and longer.cost <= 2 and longer.score >= 10.0):
-                    # Verified recovery may extend an exact prefix at this occurrence.
+                    # Verified recovery may explain a contained name at this occurrence.
                     for attr in ("nfc_tokens", "body_nfc_tokens", "folded_tokens", "body_folded_tokens"):
                         small, large = getattr(short.entry, attr), getattr(longer.entry, attr)
-                        if small and len(small) < len(large) and large[:len(small)] == small:
+                        if small and len(small) < len(large) and any(large[i:i + len(small)] == small
+                                for i in range(len(large) - len(small) + 1)):
                             removed.add(id(short))
                             break
     return [c for c in candidates if id(c) not in removed]
@@ -117,7 +117,15 @@ def select_candidates(
             cands_f,
             key=lambda c: (-c.score, c.cost, c.start, c.end, c.entry.entry_id),
         )
-        if len(sorted_f) > config.top_k:
+        if (len(sorted_f) > config.top_k
+                and sorted_f[0].score > sorted_f[1].score + config.ambiguity_margin
+                and not any(spans_overlap(sorted_f[0], other)
+                            for field in FIELDS if field != f for other in by_field[field])):
+            # A strictly stronger candidate with no cross-field conflicts is
+            # present in every optimal combination. Dropping weaker alternatives
+            # cannot change any field's decision.
+            retained_by_field[f] = sorted_f[:1]
+        elif len(sorted_f) > config.top_k:
             # Conservative pruning: null field before scoring to avoid retained
             # arbitrary candidates forcing decisions in other fields.
             pruned_fields.append(f)

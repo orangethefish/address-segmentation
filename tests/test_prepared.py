@@ -13,7 +13,8 @@ from address_segmentation import AddressMatcher
 from address_segmentation.io import load_dictionary
 from address_segmentation.model import MatcherConfig
 from address_segmentation.prepared import (
-    MappedDictionary, PreparedMatcher, decode_address_line, encode_result,
+    INDEX_MAGIC, MappedDictionary, PreparedApproximateIndex, PreparedMatcher,
+    decode_address_line, encode_result,
 )
 from tools.compile_dictionary import compile_dictionary, write_index
 from tools.benchmark_prepared import benchmark_prepared
@@ -118,17 +119,32 @@ class PreparedTests(unittest.TestCase):
         finally:
             store.close()
 
+    def test_posting_sizes_do_not_materialize_forms(self):
+        with PreparedMatcher(self.bundles['recovery-'] / 'dictionary.idx') as matcher:
+            store = matcher._store
+            index = PreparedApproximateIndex(store)
+            groups = [index.length_buckets.get(length, ()) for length in range(5, 30)]
+            self.assertGreater(sum(map(len, groups)), 0)
+            self.assertEqual(store._forms, {})
+            self.assertEqual(store._entries, {})
+
     def test_runtime_pairing_and_corrupt_index_fail(self):
         bundle = self.bundles[""]
         runtime = load_runtime(bundle)
         runtime.RUNTIME_ID = "wrong-runtime"
         with self.assertRaisesRegex(ValueError, "runtime mismatch"):
             runtime.PreparedMatcher(bundle / "dictionary.idx")
-        for invalid in (b"", b"ASIDX002", b"ASIDX002\xff\xff\xff\xff"):
+        for invalid in (b"", INDEX_MAGIC, INDEX_MAGIC + b"\xff\xff\xff\xff"):
             path = self.base / "corrupt.idx"
             path.write_bytes(invalid)
             with self.assertRaises((ValueError, EOFError)):
                 MappedDictionary(path)
+        # Old indexes lack partition postings and must fail closed, not silently
+        # act like empty fuzzy dictionaries when loaded by the maintained runtime.
+        old = self.base / 'old-schema.idx'
+        old.write_bytes(b'ASIDX002' + (bundle / 'dictionary.idx').read_bytes()[8:])
+        with self.assertRaisesRegex(ValueError, 'header'):
+            MappedDictionary(old)
 
     def test_full_hash_collisions_never_overwrite_keys(self):
         # Known CRC32 collision; correctness must compare complete keys as well.

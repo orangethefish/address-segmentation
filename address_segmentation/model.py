@@ -56,7 +56,7 @@ class MatcherConfig:
         max_fuzzy_spans: Maximum component spans evaluated for approximate search (default 128).
         max_candidates_per_span: Maximum shortlisted candidates per span (default 64).
         max_verifications: Maximum thresholded OSA verification calls (default 2048).
-        max_postings: Maximum trigram postings entries visited (default 12000).
+        max_postings: Maximum recovery postings entries visited (default 12000).
         max_edits: Maximum allowable edit distance (default 2).
     """
 

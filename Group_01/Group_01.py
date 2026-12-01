@@ -15,6 +15,8 @@ import math
 from typing import Any
 from collections.abc import Sequence, Set
 from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import replace
 
 
@@ -148,7 +150,7 @@ class Solution:
             max_fuzzy_spans: Maximum component spans evaluated for approximate search (default 128).
             max_candidates_per_span: Maximum shortlisted candidates per span (default 64).
             max_verifications: Maximum thresholded OSA verification calls (default 2048).
-            max_postings: Maximum trigram postings entries visited (default 12000).
+            max_postings: Maximum recovery postings entries visited (default 12000).
             max_edits: Maximum allowable edit distance (default 2).
         """
         top_k: int = 8
@@ -431,9 +433,9 @@ class Solution:
 
     BARE_FOLDED_SCORE: float = 50.0
 
-    MARKER_KINDS = {'phuong': 'phuong', 'p': 'phuong', 'xa': 'xa', 'x': 'xa', 'thi': 'thi_tran', 'tt': 'thi_tran', 'thanh': 'thanh_pho', 'tp': 'thanh_pho', 'tinh': 'tinh', 't': 'tinh', 'duong': 'duong', 'd': 'duong'}
+    MARKER_KINDS = {'phuong': 'phuong', 'p': 'phuong', 'xa': 'xa', 'x': 'xa', 'thi': 'thi_tran', 'tt': 'thi_tran', 'thanh': 'thanh_pho', 'tp': 'thanh_pho', 'tinh': 'tinh', 't': 'tinh', 'duong': 'duong', 'd': 'duong', 'pho': 'duong', 'dg': 'duong', 'dl': 'duong', 'ql': 'duong', 'kdc': 'duong'}
 
-    MARKER_ENDINGS = {'ward': frozenset(('phuong', 'p', 'xa', 'x', 'tt', 'tran')), 'province': frozenset(('pho', 'tp', 'tinh', 't')), 'street': frozenset(('duong', 'd'))}
+    MARKER_ENDINGS = {'ward': frozenset(('phuong', 'p', 'xa', 'x', 'tt', 'tran')), 'province': frozenset(('pho', 'tp', 'tinh', 't')), 'street': frozenset(('duong', 'd', 'pho', 'dg', 'dl', 'ql', 'kdc'))}
 
     MARKER_FIELD_BY_ENDING = {ending: field for field, endings in MARKER_ENDINGS.items() for ending in endings}
 
@@ -453,16 +455,16 @@ class Solution:
     def joined_markers(tokens: 'list[Token]', index: int, address: str, *, catalog: 'Catalog | None'=None):
         """Yield alternative splits of a token, keeping its literal view available."""
         token = tokens[index]
-        if not token.folded:
+        if not token.folded or token.folded in Solution.MARKER_FIELD_BY_ENDING:
             return
         recovery_markers = {}
         for field, head, tail, folded_tail in Solution.JOINED_MARKER_PATTERNS.get(token.folded[0], ()):
             if len(token.folded) <= len(folded_tail) or not token.folded.startswith(folded_tail):
                 continue
-            if catalog is not None and (not catalog.window_lengths(token.folded[len(folded_tail):])):
-                continue
-            if catalog is None and len(folded_tail) == 1 and (not token.text[0].isupper()):
-                continue
+            if catalog is not None:
+                suffix_folded = token.folded[len(folded_tail):]
+                if not (catalog.window_lengths(suffix_folded) or catalog.lookup_body_initials(suffix_folded) or catalog.abbreviation_lengths(suffix_folded[:1])):
+                    continue
             start = token.start
             nfc_head, folded_head = ((), ())
             if head:
@@ -484,7 +486,7 @@ class Solution:
             prefix, suffix = (token.text[:cut], token.text[cut:])
             if not suffix or not suffix[0].isalnum():
                 continue
-            allows_recovery = len(folded_tail) > 1 or (prefix.isupper() and suffix[0].isupper() and any((c.islower() for c in suffix[1:])))
+            allows_recovery = len(folded_tail) > 1 or suffix[0].isupper()
             if catalog is None and (not allows_recovery) or Solution.fold_accents(prefix) != folded_tail:
                 continue
             nfc = Solution.normalize_nfc(suffix).casefold()
@@ -513,6 +515,9 @@ class Solution:
             if tokens[index].folded[:1] not in Solution.JOINED_MARKER_PATTERNS:
                 continue
             for marker in Solution.joined_markers(tokens, index, address, catalog=catalog):
+                for entry in catalog.lookup_body_initials(marker.body.folded):
+                    if entry.field == marker.field and Solution.accepts_marker(entry, marker.word) and marker.body.text.isupper():
+                        yield Solution.Candidate(entry, marker.start, marker.body.end, 'abbreviation', score=45.0, context_marker=True, reasons=('joined_marker', 'body_initials'))
                 for length in catalog.window_lengths(marker.body.folded):
                     end_index = index + length
                     if end_index > len(tokens):
@@ -567,8 +572,8 @@ class Solution:
 
     @staticmethod
     def is_valid_marker_delimiter(sep: str) -> bool:
-        """Return True if separation between marker and body is strictly whitespace/dots."""
-        return all((c.isspace() or c == '.' for c in sep))
+        """Return True if separation between marker and body is whitespace, dots, colons, or hyphens."""
+        return all((c.isspace() or c in '.:-' for c in sep))
 
     @staticmethod
     def find_preceding_marker(tokens: 'list[Token]', body_start_idx: int, field: str, address: str) -> tuple[int, bool] | None:
@@ -579,7 +584,7 @@ class Solution:
         if body_start_idx < 1:
             return None
         prev_tok = tokens[body_start_idx - 1]
-        if Solution.MARKER_FIELD_BY_ENDING.get(prev_tok.folded) != field:
+        if prev_tok.folded not in Solution.MARKER_ENDINGS[field]:
             return None
         sep = address[prev_tok.end:tokens[body_start_idx].start]
         if not Solution.is_valid_marker_delimiter(sep):
@@ -588,6 +593,8 @@ class Solution:
             tok2 = tokens[body_start_idx - 2]
             sep2 = address[tok2.end:prev_tok.start]
             if Solution.is_valid_marker_delimiter(sep2):
+                if field == 'street' and (tok2.folded, prev_tok.folded) == ('thanh', 'pho'):
+                    return None
                 if field == 'ward':
                     pair_nfc = (tok2.nfc, prev_tok.nfc)
                     if pair_nfc == ('thị', 'trấn'):
@@ -613,11 +620,21 @@ class Solution:
             if prev_tok.folded in ('tinh',):
                 return (prev_tok.start, False)
         elif field == 'street':
-            if prev_tok.nfc in ('đường', 'đ', 'd'):
+            if prev_tok.nfc in ('đường', 'đ', 'd', 'phố', 'đg', 'dg', 'đl', 'dl', 'ql', 'kdc'):
                 return (prev_tok.start, True)
-            if prev_tok.folded in ('duong',):
+            if prev_tok.folded in ('duong', 'pho'):
                 return (prev_tok.start, False)
         return None
+
+    @staticmethod
+    def conflicts_with_marker(tokens, index, field, address):
+        """A marker owns the following name, even when that name is unlisted."""
+        if index > 0 and Solution.is_valid_marker_delimiter(address[tokens[index - 1].end:tokens[index].start]):
+            if tokens[index - 1].folded in ('quan', 'q', 'huyen', 'h', 'tx'):
+                return True
+            if index >= 2 and tuple((t.folded for t in tokens[index - 2:index])) == ('thi', 'xa'):
+                return True
+        return any((other != field and Solution.find_preceding_marker(tokens, index, other, address) for other in Solution.MARKER_ENDINGS))
 
     @staticmethod
     def retrieve_candidates(tokens: 'list[Token]', catalog: 'Catalog', config: 'MatcherConfig', address: str) -> 'list[Candidate]':
@@ -643,18 +660,22 @@ class Solution:
                 body_end_char = window[-1].end
                 window_nfc = tuple((t.nfc for t in window))
                 window_folded = tuple((t.folded for t in window))
-                if length == 1:
+                if length == 1 and window[0].text.isupper() and (window_nfc[0].replace('đ', 'd') == window_folded[0]):
                     marker_info = Solution.find_preceding_marker(tokens, i, 'province', address)
                     for entry in catalog.lookup_province_initials(window_folded[0]):
+                        if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                            continue
                         marker_word = tokens_by_start[marker_info[0]].folded if marker_info else None
                         if not Solution.accepts_marker(entry, marker_word):
                             continue
-                        raw_candidates.append(Solution.Candidate(entry=entry, start=marker_info[0] if marker_info else body_start_char, end=body_end_char, path='folded', score=60.0 if marker_info else 45.0, context_marker=marker_info is not None, reasons=('province_initials',)))
+                        raw_candidates.append(Solution.Candidate(entry=entry, start=marker_info[0] if marker_info else body_start_char, end=body_end_char, path='folded', score=60.0 if marker_info else 30.0, context_marker=marker_info is not None, reasons=('province_initials',)))
                 if window[-1].folded.isdigit() and i + length < num_tokens and tokens[i + length].folded.isdigit() and address[window[-1].end:tokens[i + length].start].isspace():
                     continue
                 exact_full = catalog.lookup_exact(window_nfc)
                 exact_full_ids = set()
                 for entry in exact_full:
+                    if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     exact_full_ids.add(entry.entry_id)
                     has_marker = entry.has_prefix
                     cand_start = body_start_char
@@ -663,7 +684,8 @@ class Solution:
                         if marker_info is not None:
                             has_marker = True
                             cand_start = marker_info[0]
-                    if entry.field != 'street' and (not has_marker) and all((t.replace('/', '').isdigit() for t in window_folded)):
+                    numeric_street_after_house = entry.field == 'street' and window_folded[0] == 'so' and (i > 0) and tokens[i - 1].folded.replace('/', '').isdigit() and address[tokens[i - 1].end:token.start].isspace() and (i + length == num_tokens or any((c in address[body_end_char:tokens[i + length].start] for c in ',;\n')))
+                    if not has_marker and (not numeric_street_after_house) and all((t == 'so' or t.replace('/', '').isdigit() for t in window_folded)):
                         continue
                     score = (Solution.FULL_EXACT_SCORE if has_marker else Solution.BARE_EXACT_SCORE) + (5.0 if entry.has_prefix else 0.0)
                     reasons = ('exact_full',) + (('marker',) if has_marker else ())
@@ -672,6 +694,8 @@ class Solution:
                         marked_spans_by_field[entry.field].append((cand_start, body_end_char))
                 folded_full = catalog.lookup_folded(window_folded)
                 for entry in folded_full:
+                    if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     if entry.entry_id in exact_full_ids:
                         continue
                     has_marker = entry.has_prefix
@@ -681,7 +705,8 @@ class Solution:
                         if marker_info is not None:
                             has_marker = True
                             cand_start = marker_info[0]
-                    if entry.field != 'street' and (not has_marker) and all((t.replace('/', '').isdigit() for t in window_folded)):
+                    numeric_street_after_house = entry.field == 'street' and window_folded[0] == 'so' and (i > 0) and tokens[i - 1].folded.replace('/', '').isdigit() and address[tokens[i - 1].end:token.start].isspace() and (i + length == num_tokens or any((c in address[body_end_char:tokens[i + length].start] for c in ',;\n')))
+                    if not has_marker and (not numeric_street_after_house) and all((t == 'so' or t.replace('/', '').isdigit() for t in window_folded)):
                         continue
                     score = (Solution.FULL_FOLDED_SCORE if has_marker else Solution.BARE_FOLDED_SCORE) + (5.0 if entry.has_prefix else 0.0)
                     reasons = ('folded_full',) + (('marker',) if has_marker else ())
@@ -689,6 +714,8 @@ class Solution:
                 exact_body = catalog.lookup_body_exact(window_nfc)
                 exact_body_ids = set()
                 for entry in exact_body:
+                    if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     if not entry.has_prefix:
                         continue
                     exact_body_ids.add(entry.entry_id)
@@ -711,6 +738,8 @@ class Solution:
                         marked_spans_by_field[entry.field].append((cand_start, body_end_char))
                 folded_body = catalog.lookup_body_folded(window_folded)
                 for entry in folded_body:
+                    if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     if not entry.has_prefix or entry.entry_id in exact_body_ids:
                         continue
                     marker_info = Solution.find_preceding_marker(tokens, i, entry.field, address)
@@ -729,7 +758,7 @@ class Solution:
                 marked_spans_by_field[candidate.field].append(candidate.span)
         for i, token in enumerate(tokens):
             first = token.folded[:1]
-            if not first or not first.isalpha():
+            if not first or not first.isalpha() or token.folded in Solution.MARKER_FIELD_BY_ENDING:
                 continue
             for length in catalog.abbreviation_lengths(first):
                 if i + length > num_tokens:
@@ -743,6 +772,8 @@ class Solution:
                 if not all((word.isalpha() for word in observed)):
                     continue
                 for entry in catalog.lookup_abbreviation_starts(length, first):
+                    if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     body = entry.body_folded_tokens
                     if not all((name.startswith(short) for name, short in zip(body, observed))):
                         continue
@@ -754,8 +785,10 @@ class Solution:
                     if not marker and (not any((name == short for name, short in zip(body, observed)))) and (length < 3):
                         continue
                     raw_candidates.append(Solution.Candidate(entry=entry, start=marker[0] if marker else window[0].start, end=window[-1].end, path='abbreviation', score=55.0 if marker else 40.0, context_marker=marker is not None, reasons=('name_abbreviation',)))
-            if len(token.folded) >= 2 and token.folded.isalpha():
+            if len(token.folded) >= 2 and token.folded.isalpha() and token.text.isupper() and (token.nfc.replace('đ', 'd') == token.folded):
                 for entry in catalog.lookup_body_initials(token.folded):
+                    if Solution.conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     marker = Solution.find_preceding_marker(tokens, i, entry.field, address)
                     if marker is not None and (not Solution.accepts_marker(entry, tokens_by_start[marker[0]].folded)):
                         continue
@@ -763,6 +796,8 @@ class Solution:
                         continue
                     raw_candidates.append(Solution.Candidate(entry=entry, start=marker[0] if marker else token.start, end=token.end, path='abbreviation', score=45.0 if marker else 30.0, context_marker=marker is not None, reasons=('body_initials',)))
             for marker in Solution.joined_markers(tokens, i, address, catalog=catalog):
+                if not marker.body.text[0].isupper():
+                    continue
                 initial = marker.body.folded[:1]
                 for length in catalog.abbreviation_lengths(initial):
                     if i + length > num_tokens:
@@ -889,7 +924,7 @@ class Solution:
         """Prefer complete names over their contained fragments at one occurrence.
 
         Full exact/folded names explain unmarked fragments across fields; recovered
-        names can extend a prefix within the same field. Separate occurrences and
+        names can explain contained fragments across fields. Separate occurrences and
         explicitly marked competing fields remain independent.
         """
         by_start: 'dict[int, list[Candidate]]' = {}
@@ -909,10 +944,10 @@ class Solution:
                         small, large = (getattr(short.entry, attr), getattr(longer.entry, attr))
                         if small and len(small) < len(large) and any((large[i:i + len(small)] == small for i in range(len(large) - len(small) + 1))):
                             removed.add(id(short))
-                    elif short.field == longer.field and short.start == longer.start and (longer.path in ('fuzzy', 'compact', 'telex', 'vni')) and (longer.cost <= 2) and (longer.score >= 10.0):
+                    elif longer.path in ('fuzzy', 'compact', 'telex', 'vni', 'abbreviation') and longer.cost <= 2 and (longer.score >= 10.0):
                         for attr in ('nfc_tokens', 'body_nfc_tokens', 'folded_tokens', 'body_folded_tokens'):
                             small, large = (getattr(short.entry, attr), getattr(longer.entry, attr))
-                            if small and len(small) < len(large) and (large[:len(small)] == small):
+                            if small and len(small) < len(large) and any((large[i:i + len(small)] == small for i in range(len(large) - len(small) + 1))):
                                 removed.add(id(short))
                                 break
         return [c for c in candidates if id(c) not in removed]
@@ -940,7 +975,9 @@ class Solution:
         for f in Solution.FIELDS:
             cands_f = by_field[f]
             sorted_f = sorted(cands_f, key=lambda c: (-c.score, c.cost, c.start, c.end, c.entry.entry_id))
-            if len(sorted_f) > config.top_k:
+            if len(sorted_f) > config.top_k and sorted_f[0].score > sorted_f[1].score + config.ambiguity_margin and (not any((Solution.spans_overlap(sorted_f[0], other) for field in Solution.FIELDS if field != f for other in by_field[field]))):
+                retained_by_field[f] = sorted_f[:1]
+            elif len(sorted_f) > config.top_k:
                 pruned_fields.append(f)
                 retained_by_field[f] = []
             else:
@@ -1018,6 +1055,7 @@ class Solution:
         folded_text: str
         length: int
         trigrams: tuple[str, ...]
+        character_counts: tuple[tuple[str, int], ...]
 
     @dataclass(frozen=True, slots=True)
     class CandidateSpan:
@@ -1040,6 +1078,64 @@ class Solution:
             return ()
         return tuple((text[i:i + 3] for i in range(len(text) - 2)))
 
+    @staticmethod
+    def partition_bounds(length: int, radius: int):
+        """Split a target into 2k+1 blocks; k OSA edits leave at least one intact.
+
+        A substitution/deletion affects one block, an insertion can split one,
+        and a transposition across a boundary affects at most two. An intact
+        block shifts by at most k characters. This is a recall guarantee, unlike
+        choosing a fixed number of rare trigrams.
+        """
+        parts = 2 * radius + 1
+        return tuple(((length * i // parts, length * (i + 1) // parts) for i in range(parts)))
+
+    @staticmethod
+    def partition_keys(text: str, length: int, radius: int, field: str):
+        """Enumerate all possible intact target blocks in a query, deterministically."""
+        for block, (start, end) in enumerate(Solution.partition_bounds(length, radius)):
+            width = end - start
+            seen = set()
+            for offset in range(max(0, start - radius), min(len(text) - width, start + radius) + 1):
+                value = text[offset:offset + width]
+                if value not in seen:
+                    seen.add(value)
+                    yield (field, length, radius, block, value)
+
+    @staticmethod
+    def candidate_groups(index, text: str, length: int, radius: int, fields):
+        """Choose the complete traversal with fewer posting visits for this length.
+
+        Common blocks can repeat a form in multiple postings. Falling back to the
+        length bucket prevents that duplication from costing more than a full scan.
+        Prepared lists expose their size without materializing forms or entries.
+        """
+        bucket = index.length_buckets.get(length, ())
+        groups, count = ([], 0)
+        for field in fields:
+            for key in Solution.partition_keys(text, length, radius, field):
+                group = index.partitions.get(key, ())
+                count += len(group)
+                if count >= len(bucket):
+                    return (bucket,)
+                if group:
+                    groups.append(group)
+        return groups
+
+    @staticmethod
+    def passes_edit_bounds(text: str, counts: Counter, form: 'TargetForm', radius: int) -> bool:
+        """Cheap necessary conditions for OSA, never a replacement for verification."""
+        common = sum((min(counts.get(char, 0), count) for char, count in form.character_counts))
+        if max(len(text), form.length) - common > radius:
+            return False
+        missing = 0
+        for offset, gram in enumerate(form.trigrams):
+            if text.find(gram, max(0, offset - radius), offset + radius + 3) < 0:
+                missing += 1
+                if missing > 4 * radius:
+                    return False
+        return True
+
     class ApproximateIndex:
         """Immutable inverted trigram index and length buckets for catalog forms."""
 
@@ -1053,7 +1149,7 @@ class Solution:
                 full_folded = ' '.join(entry.folded_tokens)
                 if not any((c.isdigit() for c in full_folded)) and len(full_folded) >= 5:
                     full_grams = Solution.extract_trigrams(full_folded)
-                    tf_full = Solution.TargetForm(form_id=form_id, entry=entry, form_type='full', folded_text=full_folded, length=len(full_folded), trigrams=full_grams)
+                    tf_full = Solution.TargetForm(form_id=form_id, entry=entry, form_type='full', folded_text=full_folded, length=len(full_folded), trigrams=full_grams, character_counts=tuple(Counter(full_folded).items()))
                     forms.append(tf_full)
                     form_id += 1
                     length_buckets.setdefault(tf_full.length, []).append(tf_full)
@@ -1066,7 +1162,7 @@ class Solution:
                     if not any((c.isdigit() for c in body_folded)) and len(body_folded) >= 5:
                         if body_folded != full_folded:
                             body_grams = Solution.extract_trigrams(body_folded)
-                            tf_body = Solution.TargetForm(form_id=form_id, entry=entry, form_type='body', folded_text=body_folded, length=len(body_folded), trigrams=body_grams)
+                            tf_body = Solution.TargetForm(form_id=form_id, entry=entry, form_type='body', folded_text=body_folded, length=len(body_folded), trigrams=body_grams, character_counts=tuple(Counter(body_folded).items()))
                             forms.append(tf_body)
                             form_id += 1
                             length_buckets.setdefault(tf_body.length, []).append(tf_body)
@@ -1075,6 +1171,13 @@ class Solution:
                             for g in set(body_grams):
                                 postings.setdefault(g, []).append(tf_body)
             self._forms: 'tuple[TargetForm, ...]' = tuple(forms)
+            partitions = {}
+            for form in forms:
+                for radius in (1, 2) if form.length >= 9 else (1,):
+                    for block, (start, end) in enumerate(Solution.partition_bounds(form.length, radius)):
+                        key = (form.entry.field, form.length, radius, block, form.folded_text[start:end])
+                        partitions.setdefault(key, []).append(form)
+            self.partitions = {key: tuple(values) for key, values in partitions.items()}
             self._postings: 'dict[str, tuple[TargetForm, ...]]' = {k: tuple(v) for k, v in postings.items()}
             self._length_buckets: 'dict[int, tuple[TargetForm, ...]]' = {k: tuple(v) for k, v in length_buckets.items()}
             self._short_name_forms: 'tuple[TargetForm, ...]' = tuple(short_name_forms)
@@ -1113,6 +1216,20 @@ class Solution:
         candidates_by_start = {}
         for candidate in exact_candidates:
             candidates_by_start.setdefault(candidate.start, []).append(candidate)
+        ordered_candidates = sorted(exact_candidates, key=lambda c: c.start)
+        candidate_ends = []
+        for candidate in ordered_candidates:
+            candidate_ends.append(max(candidate.end, candidate_ends[-1] if candidate_ends else -1))
+
+        def incomplete_candidates(start, end, field):
+            fragments = []
+            for pos in range(bisect_right(candidate_ends, start), len(ordered_candidates)):
+                candidate = ordered_candidates[pos]
+                if candidate.start >= end:
+                    break
+                if candidate.end > start and (candidate.start > start or candidate.end < end) and (field is None or candidate.field == field):
+                    fragments.append(candidate)
+            return fragments
 
         def add_span(start, words, field, prefix, marker_word, *, joined=False, literal_alternatives=()):
             nonlocal exhausted
@@ -1140,19 +1257,19 @@ class Solution:
             markers = {}
             for index in range(group_start + 1, group_end):
                 previous_token = tokens[index - 1]
-                field = Solution.MARKER_FIELD_BY_ENDING.get(previous_token.folded)
-                if field is not None:
+                for field in ('province', 'ward', 'street'):
                     marker = Solution.find_preceding_marker(tokens, index, field, address)
                     if marker is not None:
                         marker_index = index - 1 if previous_token.start == marker[0] else index - 2
                         if marker_index >= group_start:
                             markers[marker_index] = (index, field)
+                            break
             cuts = sorted({group_start, group_end, *markers})
             for left, right in zip(cuts, cuts[1:]):
                 hint = markers.get(left)
                 body = hint[0] if hint else left
                 if hint is None:
-                    while body < right and (tokens[body].folded.replace('/', '').isdigit() or (tokens[body].folded == 'so' and body + 1 < right and tokens[body + 1].folded.replace('/', '').isdigit())):
+                    while body < right and (re.fullmatch('[0-9]+[a-z]?(?:/[0-9]+[a-z]?)*', tokens[body].folded) or (tokens[body].folded == 'so' and body + 1 < right and tokens[body + 1].folded.replace('/', '').isdigit())):
                         body += 1
                     left = body
                 if body >= right:
@@ -1163,9 +1280,12 @@ class Solution:
                     coverage_position += 1
                 if covered_end >= end:
                     continue
-                prefix = next((c for c in candidates_by_start.get(start, ()) if c.end < end and (hint is None or c.field == hint[1])), None)
-                if prefix is not None:
-                    suspicious.append(prefix)
+                prefixes = incomplete_candidates(start, end, hint[1] if hint else None)
+                prefix = next(iter(prefixes), None)
+                suspicious.extend(prefixes)
+                literal_prefix = next((c for c in prefixes if c.start <= start and c.entry.body_folded_tokens and (c.entry.body_folded_tokens[0] == tokens[left].folded)), None)
+                if hint and literal_prefix is not None:
+                    add_span(literal_prefix.start, tuple(tokens[left:right]), hint[1], literal_prefix, tokens[left].folded)
                 alternatives = {}
                 for pos in range(body, right):
                     if tokens[pos].folded[:1] not in Solution.JOINED_MARKER_PATTERNS:
@@ -1174,7 +1294,7 @@ class Solution:
                         marker_pos = pos if marker.start == tokens[pos].start else pos - 1
                         if marker_pos >= body:
                             alternatives.setdefault(marker_pos, []).append((pos, marker))
-                for offset in dict.fromkeys((left, body)):
+                for offset in (body,):
                     words = tuple(tokens[offset:right])
                     split_forms = tuple((' '.join((marker.body.folded, *(token.folded for token in tokens[pos + 1:right]))) for pos, marker in alternatives.get(offset, ())))
                     add_span(start, words, hint[1] if hint else None, prefix, tokens[left].folded if hint else None, literal_alternatives=split_forms)
@@ -1184,12 +1304,13 @@ class Solution:
                         if pos >= stop:
                             continue
                         joined_end = tokens[stop - 1].end
-                        matching = [c for c in candidates_by_start.get(marker.start, ()) if c.field == marker.field]
-                        if any((c.end >= joined_end for c in matching)):
+                        matching = candidates_by_start.get(marker.start, ())
+                        if any((c.field == marker.field and c.end >= joined_end for c in matching)):
                             continue
+                        matching = incomplete_candidates(marker.start, joined_end, marker.field)
                         joined_prefix = next(iter(matching), None)
                         if joined_prefix is not None:
-                            suspicious.append(joined_prefix)
+                            suspicious.extend(matching)
                         words = (marker.body, *tokens[pos + 1:stop])
                         add_span(marker.start, words, marker.field, joined_prefix, marker.word, joined=True)
         spans.sort(key=lambda span: (span.is_extension_of is None, span.start, -(span.end - span.start), span.folded_text))
@@ -1220,30 +1341,33 @@ class Solution:
             span_len = len(span_folded)
             if span_len < 5 or span_len > approx_index.max_length + config.max_edits or any((c.isdigit() for c in span_folded)):
                 continue
-            span_grams = Solution.extract_trigrams(span_folded)
-            unique_grams = sorted((g for g in set(span_grams) if g in approx_index.gram_frequency), key=lambda g: (approx_index.gram_frequency[g], g))[:3]
+            span_grams = set(Solution.extract_trigrams(span_folded))
+            observed_counts = Counter(span_folded)
             form_gram_hits: 'dict[TargetForm, int]' = {}
-            for g in unique_grams:
-                postings_list = approx_index.postings.get(g, ())
-                for target_form in postings_list:
-                    if postings_count >= config.max_postings:
-                        postings_exhausted = True
-                        exhausted_fields.update((span.field_hint,) if span.field_hint else ('street', 'ward', 'province'))
+            radius = min(config.max_edits, 1 if span_len < 9 else 2)
+            seen_forms = set()
+            fields = (span.field_hint,) if span.field_hint else ('street', 'ward', 'province')
+            for length in range(max(5, span_len - radius), span_len + radius + 1):
+                allowed = min(radius, 1 if length < 9 else 2)
+                if abs(length - span_len) > allowed:
+                    continue
+                for group in Solution.candidate_groups(approx_index, span_folded, length, allowed, fields):
+                    for tf in group:
+                        if postings_count >= config.max_postings:
+                            postings_exhausted = True
+                            exhausted_fields.update(fields)
+                            break
+                        postings_count += 1
+                        if tf.form_id in seen_forms:
+                            continue
+                        seen_forms.add(tf.form_id)
+                        if span.field_hint is not None and tf.entry.field != span.field_hint or (span.joined and tf.entry.has_prefix and (tf.form_type != 'body')) or (not Solution.accepts_marker(tf.entry, span.marker_word)) or (not Solution.passes_edit_bounds(span_folded, observed_counts, tf, allowed)):
+                            continue
+                        form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                    if postings_exhausted:
                         break
-                    postings_count += 1
-                    if abs(target_form.length - span_len) <= config.max_edits and (span.field_hint is None or target_form.entry.field == span.field_hint) and (not span.joined or not target_form.entry.has_prefix or target_form.form_type == 'body') and Solution.accepts_marker(target_form.entry, span.marker_word):
-                        form_gram_hits[target_form] = form_gram_hits.get(target_form, 0) + 1
                 if postings_exhausted:
                     break
-            if span_len <= 7 and (not postings_exhausted):
-                for tf in approx_index.short_name_forms:
-                    if postings_count >= config.max_postings:
-                        postings_exhausted = True
-                        exhausted_fields.update((span.field_hint,) if span.field_hint else ('street', 'ward', 'province'))
-                        break
-                    postings_count += 1
-                    if abs(tf.length - span_len) <= config.max_edits and (span.field_hint is None or tf.entry.field == span.field_hint) and (not span.joined or not tf.entry.has_prefix or tf.form_type == 'body') and Solution.accepts_marker(tf.entry, span.marker_word):
-                        form_gram_hits.setdefault(tf, 0)
             if not form_gram_hits:
                 continue
             sorted_forms = sorted(form_gram_hits.keys(), key=lambda f: (-form_gram_hits[f], abs(f.length - span_len), f.entry.entry_id, f.form_type))
@@ -1407,7 +1531,7 @@ class Solution:
             words = [token.nfc for token in span.words]
             modes = []
             compact = ''.join((token.folded for token in span.words))
-            if config.enable_compact and 5 <= len(compact) <= index.max_length:
+            if config.enable_compact and 4 <= len(compact) <= index.max_length:
                 modes.append(('compact', index.compact.get(compact, ()), None))
             if config.enable_typing:
                 for mode in ('telex', 'vni'):
@@ -1508,7 +1632,7 @@ class Solution:
             """Check if address is completely explained by exact matches with no suspicious tails."""
             if not exact_candidates:
                 return False
-            intervals = sorted(((c.start, c.end) for c in exact_candidates))
+            intervals = sorted(((c.start, c.end) for c in exact_candidates if c.path in ('exact', 'folded') and 'province_initials' not in c.reasons))
             position, covered_end = (0, -1)
             for token in tokens:
                 while position < len(intervals) and intervals[position][0] <= token.start:

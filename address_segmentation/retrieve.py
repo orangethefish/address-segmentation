@@ -34,13 +34,14 @@ MARKER_KINDS = {
     "phuong": "phuong", "p": "phuong", "xa": "xa", "x": "xa",
     "thi": "thi_tran", "tt": "thi_tran",
     "thanh": "thanh_pho", "tp": "thanh_pho", "tinh": "tinh", "t": "tinh",
-    "duong": "duong", "d": "duong",
+    "duong": "duong", "d": "duong", "pho": "duong", "dg": "duong",
+    "dl": "duong", "ql": "duong", "kdc": "duong",
 }
 
 MARKER_ENDINGS = {
     "ward": frozenset(("phuong", "p", "xa", "x", "tt", "tran")),
     "province": frozenset(("pho", "tp", "tinh", "t")),
-    "street": frozenset(("duong", "d")),
+    "street": frozenset(("duong", "d", "pho", "dg", "dl", "ql", "kdc")),
 }
 MARKER_FIELD_BY_ENDING = {
     ending: field for field, endings in MARKER_ENDINGS.items() for ending in endings
@@ -72,16 +73,18 @@ class JoinedMarker:
 def joined_markers(tokens: list[Token], index: int, address: str, *, catalog: "Catalog | None" = None):
     """Yield alternative splits of a token, keeping its literal view available."""
     token = tokens[index]
-    if not token.folded:
+    if not token.folded or token.folded in MARKER_FIELD_BY_ENDING:
         return
     recovery_markers = {}
     for field, head, tail, folded_tail in JOINED_MARKER_PATTERNS.get(token.folded[0], ()):
         if len(token.folded) <= len(folded_tail) or not token.folded.startswith(folded_tail):
             continue
-        if catalog is not None and not catalog.window_lengths(token.folded[len(folded_tail):]):
-            continue
-        if catalog is None and len(folded_tail) == 1 and not token.text[0].isupper():
-            continue
+        if catalog is not None:
+            suffix_folded = token.folded[len(folded_tail):]
+            if not (catalog.window_lengths(suffix_folded)
+                    or catalog.lookup_body_initials(suffix_folded)
+                    or catalog.abbreviation_lengths(suffix_folded[:1])):
+                continue
         start = token.start
         nfc_head, folded_head = (), ()
         if head:
@@ -105,12 +108,12 @@ def joined_markers(tokens: list[Token], index: int, address: str, *, catalog: "C
             if cut == len(token.text):
                 break
         prefix, suffix = token.text[:cut], token.text[cut:]
-        # For a one-letter abbreviation, require a visible title-case boundary
-        # before admitting edits. Exact lookup can support case-insensitive splits.
+        # Require a capitalized suffix before recovering one-letter joins.
+        # Exact lookup can support case-insensitive splits.
         if not suffix or not suffix[0].isalnum():
             continue
         allows_recovery = len(folded_tail) > 1 or (
-            prefix.isupper() and suffix[0].isupper() and any(c.islower() for c in suffix[1:])
+            suffix[0].isupper()
         )
         if (catalog is None and not allows_recovery) or fold_accents(prefix) != folded_tail:
             continue
@@ -146,6 +149,12 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
         if tokens[index].folded[:1] not in JOINED_MARKER_PATTERNS:
             continue
         for marker in joined_markers(tokens, index, address, catalog=catalog):
+            for entry in catalog.lookup_body_initials(marker.body.folded):
+                if (entry.field == marker.field and accepts_marker(entry, marker.word)
+                        and marker.body.text.isupper()):
+                    yield Candidate(entry, marker.start, marker.body.end, "abbreviation",
+                                    score=45.0, context_marker=True,
+                                    reasons=("joined_marker", "body_initials"))
             for length in catalog.window_lengths(marker.body.folded):
                 end_index = index + length
                 if end_index > len(tokens):
@@ -206,8 +215,8 @@ def accepts_marker(entry: "CatalogEntry", marker_word: str | None) -> bool:
 
 
 def is_valid_marker_delimiter(sep: str) -> bool:
-    """Return True if separation between marker and body is strictly whitespace/dots."""
-    return all(c.isspace() or c == "." for c in sep)
+    """Return True if separation between marker and body is whitespace, dots, colons, or hyphens."""
+    return all(c.isspace() or c in ".:-" for c in sep)
 
 
 def find_preceding_marker(
@@ -224,7 +233,7 @@ def find_preceding_marker(
         return None
 
     prev_tok = tokens[body_start_idx - 1]
-    if MARKER_FIELD_BY_ENDING.get(prev_tok.folded) != field:
+    if prev_tok.folded not in MARKER_ENDINGS[field]:
         return None
     sep = address[prev_tok.end : tokens[body_start_idx].start]
     if not is_valid_marker_delimiter(sep):
@@ -235,6 +244,8 @@ def find_preceding_marker(
         tok2 = tokens[body_start_idx - 2]
         sep2 = address[tok2.end : prev_tok.start]
         if is_valid_marker_delimiter(sep2):
+            if field == "street" and (tok2.folded, prev_tok.folded) == ("thanh", "pho"):
+                return None
             if field == "ward":
                 pair_nfc = (tok2.nfc, prev_tok.nfc)
                 if pair_nfc == ("thị", "trấn"):
@@ -262,12 +273,23 @@ def find_preceding_marker(
         if prev_tok.folded in ("tinh",):
             return (prev_tok.start, False)
     elif field == "street":
-        if prev_tok.nfc in ("đường", "đ", "d"):
+        if prev_tok.nfc in ("đường", "đ", "d", "phố", "đg", "dg", "đl", "dl", "ql", "kdc"):
             return (prev_tok.start, True)
-        if prev_tok.folded in ("duong",):
+        if prev_tok.folded in ("duong", "pho"):
             return (prev_tok.start, False)
 
     return None
+
+
+def conflicts_with_marker(tokens, index, field, address):
+    """A marker owns the following name, even when that name is unlisted."""
+    if index > 0 and is_valid_marker_delimiter(address[tokens[index - 1].end:tokens[index].start]):
+        if tokens[index - 1].folded in ("quan", "q", "huyen", "h", "tx"):
+            return True
+        if index >= 2 and tuple(t.folded for t in tokens[index - 2:index]) == ("thi", "xa"):
+            return True
+    return any(other != field and find_preceding_marker(tokens, index, other, address)
+               for other in MARKER_ENDINGS)
 
 
 def retrieve_candidates(
@@ -309,16 +331,21 @@ def retrieve_candidates(
             body_end_char = window[-1].end
             window_nfc = tuple(t.nfc for t in window)
             window_folded = tuple(t.folded for t in window)
-            if length == 1:
+            if (length == 1 and window[0].text.isupper()
+                    and window_nfc[0].replace("đ", "d") == window_folded[0]):
+                # Initials need explicit casing evidence, just like body initials.
+                # Lowercase name fragments (e.g. "na") are ordinary words.
                 marker_info = find_preceding_marker(tokens, i, "province", address)
                 for entry in catalog.lookup_province_initials(window_folded[0]):
+                    if conflicts_with_marker(tokens, i, entry.field, address):
+                        continue
                     marker_word = tokens_by_start[marker_info[0]].folded if marker_info else None
                     if not accepts_marker(entry, marker_word):
                         continue
                     raw_candidates.append(Candidate(
                         entry=entry, start=marker_info[0] if marker_info else body_start_char,
                         end=body_end_char, path="folded",
-                        score=60.0 if marker_info else 45.0,
+                        score=60.0 if marker_info else 30.0,
                         context_marker=marker_info is not None, reasons=("province_initials",),
                     ))
             if (window[-1].folded.isdigit() and i + length < num_tokens
@@ -330,6 +357,8 @@ def retrieve_candidates(
             exact_full = catalog.lookup_exact(window_nfc)
             exact_full_ids = set()
             for entry in exact_full:
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 exact_full_ids.add(entry.entry_id)
                 # Check preceding marker if entry does not have prefix in canonical label
                 has_marker = entry.has_prefix
@@ -340,7 +369,15 @@ def retrieve_candidates(
                         has_marker = True
                         cand_start = marker_info[0]
 
-                if entry.field != "street" and not has_marker and all(t.replace("/", "").isdigit() for t in window_folded):
+                numeric_street_after_house = (
+                    entry.field == "street" and window_folded[0] == "so" and i > 0
+                    and tokens[i - 1].folded.replace("/", "").isdigit()
+                    and address[tokens[i - 1].end:token.start].isspace()
+                    and (i + length == num_tokens or any(
+                        c in address[body_end_char:tokens[i + length].start] for c in ",;\n"))
+                )
+                if (not has_marker and not numeric_street_after_house
+                        and all(t == "so" or t.replace("/", "").isdigit() for t in window_folded)):
                     continue
                 score = (FULL_EXACT_SCORE if has_marker else BARE_EXACT_SCORE) + (5.0 if entry.has_prefix else 0.0)
                 reasons = ("exact_full",) + (("marker",) if has_marker else ())
@@ -361,6 +398,8 @@ def retrieve_candidates(
 
             folded_full = catalog.lookup_folded(window_folded)
             for entry in folded_full:
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 if entry.entry_id in exact_full_ids:
                     continue
                 has_marker = entry.has_prefix
@@ -371,7 +410,15 @@ def retrieve_candidates(
                         has_marker = True
                         cand_start = marker_info[0]
 
-                if entry.field != "street" and not has_marker and all(t.replace("/", "").isdigit() for t in window_folded):
+                numeric_street_after_house = (
+                    entry.field == "street" and window_folded[0] == "so" and i > 0
+                    and tokens[i - 1].folded.replace("/", "").isdigit()
+                    and address[tokens[i - 1].end:token.start].isspace()
+                    and (i + length == num_tokens or any(
+                        c in address[body_end_char:tokens[i + length].start] for c in ",;\n"))
+                )
+                if (not has_marker and not numeric_street_after_house
+                        and all(t == "so" or t.replace("/", "").isdigit() for t in window_folded)):
                     continue
                 score = (FULL_FOLDED_SCORE if has_marker else BARE_FOLDED_SCORE) + (5.0 if entry.has_prefix else 0.0)
                 reasons = ("folded_full",) + (("marker",) if has_marker else ())
@@ -392,6 +439,8 @@ def retrieve_candidates(
             exact_body = catalog.lookup_body_exact(window_nfc)
             exact_body_ids = set()
             for entry in exact_body:
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 if not entry.has_prefix:
                     # Entries without prefix were already handled as full matches
                     continue
@@ -427,6 +476,8 @@ def retrieve_candidates(
 
             folded_body = catalog.lookup_body_folded(window_folded)
             for entry in folded_body:
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 if not entry.has_prefix or entry.entry_id in exact_body_ids:
                     continue
                 marker_info = find_preceding_marker(tokens, i, entry.field, address)
@@ -460,7 +511,7 @@ def retrieve_candidates(
     # dictionary word. Keep every collision so selection can abstain.
     for i, token in enumerate(tokens):
         first = token.folded[:1]
-        if not first or not first.isalpha():
+        if not first or not first.isalpha() or token.folded in MARKER_FIELD_BY_ENDING:
             continue
         for length in catalog.abbreviation_lengths(first):
             if i + length > num_tokens:
@@ -477,6 +528,8 @@ def retrieve_candidates(
             if not all(word.isalpha() for word in observed):
                 continue
             for entry in catalog.lookup_abbreviation_starts(length, first):
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 body = entry.body_folded_tokens
                 if not all(name.startswith(short) for name, short in zip(body, observed)):
                     continue
@@ -497,8 +550,11 @@ def retrieve_candidates(
                     context_marker=marker is not None, reasons=("name_abbreviation",),
                 ))
 
-        if len(token.folded) >= 2 and token.folded.isalpha():
+        if (len(token.folded) >= 2 and token.folded.isalpha() and token.text.isupper()
+                and token.nfc.replace("đ", "d") == token.folded):
             for entry in catalog.lookup_body_initials(token.folded):
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 marker = find_preceding_marker(tokens, i, entry.field, address)
                 if marker is not None and not accepts_marker(entry, tokens_by_start[marker[0]].folded):
                     continue
@@ -513,6 +569,8 @@ def retrieve_candidates(
 
         # Joined administrative markers may precede a shortened name word.
         for marker in joined_markers(tokens, i, address, catalog=catalog):
+            if not marker.body.text[0].isupper():
+                continue
             initial = marker.body.folded[:1]
             for length in catalog.abbreviation_lengths(initial):
                 if i + length > num_tokens:

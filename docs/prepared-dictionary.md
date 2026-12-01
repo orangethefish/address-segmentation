@@ -55,8 +55,15 @@ accepted as part of the submission for its measured speedup to apply.
 `tools.compile_dictionary` builds the ordinary catalog and recovery indexes
 offline, retaining their entry IDs, canonical labels, collisions and iteration
 order. It writes normalized full/body lookups, province initials, possible window
-lengths, compact/typing lookups, trigram frequencies/postings and target forms to
-`dictionary.idx`.
+lengths, compact/typing lookups, trigram frequencies/postings, intact-block
+postings and target forms with precomputed character counts to `dictionary.idx`.
+Recovery compares posting-list sizes without loading their forms and uses a
+length bucket when common blocks would require more visits than a full scan.
+
+The dense-retrieval update uses index format `ASIDX003`. Recompile existing
+prepared bundles with `tools.compile_dictionary`; older indexes are rejected
+because they lack the new recovery records. Keep each generated runtime paired
+with its own index.
 
 The file has a power-of-two hash table whose slots point to individual records.
 CRC32 selects a starting slot; complete key comparisons and linear probing

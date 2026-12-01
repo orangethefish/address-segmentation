@@ -643,6 +643,29 @@ def generate_synthetic_cases(
     return cases
 
 
+def generate_recovery_cases(dictionaries: dict[str, list[str]]) -> list[dict[str, Any]]:
+    """Fixed audit probes, emitted separately to preserve historical timing mixes.
+
+    Include only anchors actually present in the generated dictionary. These
+    expectations are authored independently of the matcher's predictions.
+    """
+    probes = [
+        ("Đường Nguyne Tria", "Nguyễn Trãi", "fuzzy-two-edits"),
+        ("Đường Nguyen Tria", "Nguyễn Trãi", "fuzzy-transposition"),
+        ("Đường Nguyen Trau", "Nguyễn Trãi", "fuzzy-substitution"),
+        ("Đường Le6 Lo7i5", "Lê Lợi", "vni"),
+        ("Đường Lee Lowij", "Lê Lợi", "telex"),
+        ("ĐườngLêLợi", "Lê Lợi", "compact"),
+        ("ĐLê Lợi", "Lê Lợi", "joined-marker"),
+    ]
+    return [dict(id=f"recovery-{i}", address=address,
+                 expected=dict(street=label, ward=None, province=None),
+                 tags=["synthetic", "recovery", kind], group_id=f"recovery-{label}",
+                 expectation_kind="recoverable")
+            for i, (address, label, kind) in enumerate(probes, 1)
+            if label in dictionaries["streets"]]
+
+
 def generate_benchmark_dataset(
     output_dir: Path,
     seed: int = 42,
@@ -685,6 +708,12 @@ def generate_benchmark_dataset(
         for case in cases:
             f.write(json.dumps(case, ensure_ascii=False) + "\n")
 
+    recovery_cases = generate_recovery_cases(dictionaries)
+    recovery_path = output_dir / "recovery-cases.jsonl"
+    with open(recovery_path, "w", encoding="utf-8") as f:
+        for case in recovery_cases:
+            f.write(json.dumps(case, ensure_ascii=False) + "\n")
+
     dict_hash = sha256_file(dict_path)
     cases_hash = sha256_file(cases_path)
 
@@ -701,10 +730,12 @@ def generate_benchmark_dataset(
             "wards": len(dictionaries["wards"]),
             "provinces": len(dictionaries["provinces"]),
             "cases": len(cases),
+            "recovery_cases": len(recovery_cases),
         },
         "hashes": {
             "dictionary": dict_hash,
             "cases": cases_hash,
+            "recovery_cases": sha256_file(recovery_path),
         },
     }
 

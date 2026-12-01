@@ -125,7 +125,7 @@ def recover_typing(
         words = [token.nfc for token in span.words]
         modes = []
         compact = ''.join(token.folded for token in span.words)
-        if config.enable_compact and 5 <= len(compact) <= index.max_length:
+        if config.enable_compact and 4 <= len(compact) <= index.max_length:
             modes.append(('compact', index.compact.get(compact, ()), None))
         if config.enable_typing:
             for mode in ('telex', 'vni'):
