@@ -1,5 +1,66 @@
 # Codebase & Test-Coverage Investigation
 
+## Positional-bound recovery follow-up — 2026-12-01
+
+Implemented the next dense-shortlist fix after the partition-retrieval work below.
+The previous pruning counted missing trigrams without considering how far apart
+they occurred. Several separated damaged regions could pass that bound even when
+they required more than two edits, filling the shortlist with impossible names.
+
+- Retrieval now checks whether missing target trigrams and characters can fit
+  inside the regions affected by the supported one or two OSA edits. A swap can
+  disrupt at most four consecutive trigram starts, a deletion three, and an
+  insertion two. Required insertions/deletions from the length difference further
+  constrain those regions. The analogous character bound catches displaced
+  letters that the trigram bound alone cannot reject.
+- These are necessary conditions only. Full OSA verification, scoring, ambiguity
+  handling, tone checks and all operation limits remain unchanged. Every posting
+  visit is still counted, and exhausted searches still abstain. The bounds reuse
+  existing form metadata; the prepared index schema remains `ASIDX003`.
+- Regression tests cover formerly admissible three-edit neighbours, exhaustive
+  repeated-character pairs at both radii, mixed edit operations, a dense fixture
+  with more than 64 impossible neighbours, genuine ambiguity, ordering, and hard
+  budgets. Five new scale recovery cases cover ordinary, joined and embedded
+  marker inputs. The standalone source and notebook were regenerated.
+
+### Validation and measured outcomes
+
+- **198 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **117 scale probes**, including all 77 new recoveries, have
+  identical predictions across the package and exported submission, and identical
+  full traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**: **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and zero
+  exhausted searches.
+- **Scale sweep:** all **1,941 previous source recoveries are preserved**, with
+  **77 additional recoveries**, for **2,018/3,476**. Exhausted searches fall
+  **658 → 406**. Candidate-limit hits fall **548 → 266**; posting-limit hits
+  remain **194**, with overlap between the flags. Posting counts are unchanged.
+- Exactly **206 scale predictions change**, all from abstention: 77 become source
+  recoveries and 129 become alternative-label returns. Those alternatives have
+  either the same folded catalog body (90) or the same spelling after removing
+  `Đường` / `Phố` street aliases (39). There are zero alternative-label returns
+  under exhaustion and zero unexpected other-field assignments. Canonical alias
+  selection remains unresolved; these are source-recovery diagnostics, not
+  independently labelled accuracy.
+- The additional pruning has a CPU cost. Warm identify mean/p95 were
+  **23.4/72.3 ms** on the scale corpus and **0.389/0.768 ms** on the public corpus
+  with one timing repetition. The preceding runs recorded **21.4/64.3 ms** and
+  **0.327/0.599 ms**, respectively, over three repetitions. These are separate
+  local observations; this follow-up makes no latency improvement claim.
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/positional-bounds/`. Reproduce the sweeps with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/positional-bounds/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/positional-bounds/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are the **266 candidate-limit hits**, **194 posting-limit
+hits**, general embedded-marker interpretation and canonical alias policy.
+Broader format and typing extensions from the original audit remain open.
+
 ## Dense-dictionary recovery follow-up — 2026-11-30
 
 Implemented the next priority after the false-positive follow-up: reduce dense
