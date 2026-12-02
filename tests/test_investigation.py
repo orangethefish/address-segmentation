@@ -140,6 +140,11 @@ class InvestigationRegressions(unittest.TestCase):
         self.assertEqual(m.identify('ABC BAN, Đường Lê Lợi')['street'], 'Lê Lợi')
         self.assertIsNone(m.identify('An Bình Cư, Bình An Nam')['street'])
 
+    def test_literal_street_alias_beats_marker_body_interpretation(self):
+        m = AddressMatcher(streets=['Đường Hòa Bình', 'Phố Hòa Bình'])
+        self.assertEqual(m.identify('Phố Hòa Bình')['street'], 'Phố Hòa Bình')
+        self.assertEqual(m.identify('Đường Hòa Bình')['street'], 'Đường Hòa Bình')
+
     def test_public_dataset_still_matches_all_expected_labels(self):
         from pathlib import Path
         from tools.evaluate_teacher_v2 import load_teacher_v2

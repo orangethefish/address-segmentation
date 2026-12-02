@@ -1,5 +1,22 @@
 # Codebase & Test-Coverage Investigation
 
+## Exact canonical street-label precedence — 2026-12-02
+
+A shared street body exposed a label error: with both `Đường Hòa Bình` and
+`Phố Hòa Bình` in the dictionary, the exact input `Phố Hòa Bình` returned
+`Đường Hòa Bình`. The latter's marker-plus-body score (115) exceeded the
+former's literal full-label score (100). Selection now suppresses that
+same-span, same-field body interpretation when an exact full canonical spelling
+is present. It preserves joined-marker ambiguity, where `PBình` can still mean
+the literal label or `P` + `Bình`.
+
+All **205 tests pass**. Both recovery sweeps have identical predictions to the
+candidate-budget baseline: **6,462/6,724** public and **2,186/3,476** scale
+source recoveries, with no prior source recoveries lost. Reports are under
+`reports/recovery-sweep/alias-precedence/`. General `Đường`/`Phố` alias policy
+for bare or misspelled bodies remains unresolved; indexing every `Phố` label as
+a generic prefix caused multiple scale regressions and was not retained.
+
 ## Shared candidate-budget allocation — 2026-12-02
 
 The partition-selection snapshot was revalidated (204 tests) and committed as

@@ -932,6 +932,12 @@ class Solution:
             by_start.setdefault(candidate.start, []).append(candidate)
         starts = sorted(by_start)
         removed = set()
+        for candidate in candidates:
+            if candidate.path != 'exact' or 'exact_full' not in candidate.reasons:
+                continue
+            for other in by_start[candidate.start]:
+                if other is not candidate and other.end == candidate.end and (other.field == candidate.field) and (other.path == 'exact') and ('exact_body' in other.reasons):
+                    removed.add(id(other))
         for longer in candidates:
             for pos in range(bisect_left(starts, longer.start), bisect_left(starts, longer.end)):
                 for short in by_start[starts[pos]]:
