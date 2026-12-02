@@ -1,5 +1,66 @@
 # Codebase & Test-Coverage Investigation
 
+## Length-aware gram displacement follow-up — 2026-12-02
+
+The preceding partition-displacement work was validated again (199 tests and
+600/600 teacher fields) and committed as `68b1830` before this follow-up.
+
+The next fix applies the same necessary displacement condition to the positional
+character/trigram filter. Previously, that filter searched every gram within
+`±radius` even when the prefix and suffix could not both fit the edit budget.
+An impossible occurrence could therefore conceal a damaged region and allow a
+three-edit name to occupy the bounded shortlist.
+
+- An untouched gram must now occur at shift `d` satisfying
+  `abs(d) + abs(delta - d) <= radius`, where `delta` is query length minus target
+  length. Other grams count as missing and must fit the existing edit-footprint
+  bound. This applies to characters and trigrams, including repeated occurrences.
+- A regression with 242 three-edit decoys previously admitted 142 of them and
+  exhausted the shortlist. The default matcher abstained after 32 verifications.
+  It now rejects all decoys and recovers the one-edit source with one verification;
+  both versions visit the same 243 postings. Ordering, genuine ambiguity and
+  posting/verification/candidate exhaustion controls remain covered.
+- Existing exhaustive repeated-character and mixed-edit oracle tests still pass.
+  Full OSA verification, scoring, ambiguity rules, tone checks and all hard
+  operation budgets are unchanged. No index data changes are needed (`ASIDX003`).
+  The standalone source and notebook were regenerated.
+
+
+### Validation and measured outcomes
+
+- **200 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  Four new scale regression probes cover ordinary and joined markers, a two-swap
+  input, and a longer name. An additional **67 scale probes**, including all
+  27 new source recoveries, have identical predictions in the exported submission
+  and identical full traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+- **Scale sweep:** all **2,031 previous source recoveries are preserved**, with
+  **27 additional recoveries**, for **2,058/3,476**. Candidate-limit hits fall
+  **268 → 183**; exhausted searches fall **388 → 315**. Posting-limit hits remain
+  **171**, and posting visits are identical for every probe. Mean verifications
+  fall **4.68 → 4.24**.
+- Exactly **63 scale predictions change**, all from abstention: 27 become source
+  recoveries and 36 become alternative-label returns. Thirty alternatives share
+  the folded catalog body; six differ only by `Đường` / `Phố` aliases after
+  folding. There are no other-label returns under exhaustion and no unexpected
+  other-field assignments. These are source-recovery diagnostics, not independently
+  labelled accuracy; canonical alias selection remains unresolved.
+- Warm identify mean/p95 were **21.9/64.2 ms** on scale and **0.348/0.616 ms** on
+  public, each with one timing repetition. These are separate local observations,
+  not evidence of a latency improvement (preceding scale run: **20.2/60.7 ms**).
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/gram-displacement/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/gram-displacement/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/gram-displacement/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are the **183 candidate-limit hits**, **171 posting-limit
+hits**, general embedded-marker interpretation and canonical alias policy.
+
 ## Length-aware partition displacement follow-up — 2026-12-01
 
 Implemented the next posting-pressure fix after the positional-bound work below.

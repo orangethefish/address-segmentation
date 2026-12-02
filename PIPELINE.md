@@ -245,7 +245,7 @@ Vận hành theo kiến trúc **Lọc thô $\to$ Kiểm chứng chính xác (Fil
    $$
    \text{missing\_trigrams}(q, t, r) > 4r \implies \text{OSA}(q, t) > r
    $$
-   Bộ lọc hiện tại còn yêu cầu các vị trí thiếu phải nằm trong vùng bị tác động bởi tối đa $r$ phép sửa. Với gram dài $s$, hoán vị có thể tác động $s+1$ vị trí bắt đầu liên tiếp, xóa $s$, chèn $s-1$; chênh lệch độ dài bắt buộc số phép chèn/xóa tương ứng. Kiểm tra này áp dụng cho cả trigram ($s=3$) và ký tự ($s=1$), trong package và bản xuất standalone.
+   Bộ lọc hiện tại còn yêu cầu các vị trí thiếu phải nằm trong vùng bị tác động bởi tối đa $r$ phép sửa. Với gram dài $s$, hoán vị có thể tác động $s+1$ vị trí bắt đầu liên tiếp, xóa $s$, chèn $s-1$; chênh lệch độ dài bắt buộc số phép chèn/xóa tương ứng. Kiểm tra này áp dụng cho cả trigram ($s=3$) và ký tự ($s=1$), trong package và bản xuất standalone. Khi xác định gram còn nguyên vẹn, vị trí xuất hiện cũng phải thỏa cận dịch chuyển hai đầu $|d| + |\Delta-d| \le r$ với $\Delta=|Q|-|T|$, thay vì tìm toàn bộ phạm vi $\pm r$. Nhờ đó, gram chỉ xuất hiện ở vị trí không đủ ngân sách sửa không còn che giấu vùng lỗi.
 
 **b) Quy hoạch động OSA Dải chéo & Thoát sớm theo hàng (`thresholded_osa_distance`):**
 

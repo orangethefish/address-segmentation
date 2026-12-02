@@ -144,15 +144,22 @@ def candidate_groups(index, text: str, length: int, radius: int, fields):
 def _passes_positional_bound(text: str, grams, size: int, delta: int, radius: int) -> bool:
     """Cover missing target grams with the footprints of at most two OSA edits.
 
-    An untouched target gram must occur within +/-radius of its old position.
+    An untouched target gram must occur at a displacement affordable at both
+    ends of the alignment, just like an intact retrieval block.
     A swap affects at most size+1 consecutive gram starts, a deletion size,
     and an insertion size-1. Length differences require abs(delta) indels;
     allowing every remaining edit a swap-sized footprint is conservative.
     With radius <= 2, the two orders below exhaust the footprint permutations.
     """
+    # Here delta is target length minus query length (opposite to partition_keys).
+    # Shifting an untouched gram by d costs at least abs(d) + abs(-delta-d)
+    # indels across its prefix and suffix. Damaged grams are covered below.
+    slack = (radius - abs(delta)) // 2
+    min_shift = min(0, -delta) - slack
+    max_shift = max(0, -delta) + slack
     missing = []
     for offset, gram in enumerate(grams):
-        if text.find(gram, max(0, offset - radius), offset + radius + size) < 0:
+        if text.find(gram, max(0, offset + min_shift), offset + max_shift + size) < 0:
             missing.append(offset)
             if len(missing) > (size + 1) * radius:
                 return False

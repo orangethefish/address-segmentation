@@ -179,6 +179,11 @@ class InvestigationRegressions(unittest.TestCase):
             # Length-aware block shifts leave enough postings for joined spans.
             ('ĐPho Nguyen Quang Hipe', 'street', 'Phố Nguyễn Quang Hiệp'),
             ('ĐPho Nguyen Dinh Nguyen Dogn', 'street', 'Phố Nguyễn Đình Nguyên Đông'),
+            # Gram displacement bounds keep impossible forms out of the shortlist.
+            ('Đường nguyen tuh an', 'street', 'Nguyễn Thu An'),
+            ('ĐNguyen Hai Uv', 'street', 'Nguyễn Hải Vũ'),
+            ('Đường gnuyen hong tona', 'street', 'Nguyễn Hồng Toàn'),
+            ('Đường nguyen ngoc lihn bac', 'street', 'Nguyễn Ngọc Linh Bắc'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)
