@@ -98,6 +98,8 @@ $$
 
 Hơn nữa, vì tổng cộng chỉ có $\le k$ phép thêm/bớt ký tự trước khối nguyên vẹn đó, vị trí bắt đầu $s_i$ của khối nguyên vẹn trong chuỗi truy vấn $Q$ chỉ có thể dịch chuyển trong phạm vi $[s_i - k,\ s_i + k]$ ([`partition_keys`](Group_01/Group_01.py#L1094-L1103)).
 
+Phạm vi này được thu hẹp bằng chênh lệch độ dài $\Delta = |Q|-L$: nếu khối dịch $d$ vị trí, phần trước cần ít nhất $|d|$ phép chèn/xóa và phần sau cần ít nhất $|\Delta-d|$. Chỉ tra các vị trí thỏa $|d| + |\Delta-d| \le k$. Ví dụ, hai chuỗi cùng độ dài với $k=1$ chỉ cần tra $d=0$; với $k=2$ cần $d\in\{-1,0,1\}$. Các phép hoán vị không đổi độ dài nên không mở rộng phạm vi này.
+
 ---
 
 ## PHA II — SUY LUẬN TRÊN TỪNG ĐỊA CHỈ (`Solution.process` $\to$ `_execute_pipeline`)
@@ -243,7 +245,7 @@ Vận hành theo kiến trúc **Lọc thô $\to$ Kiểm chứng chính xác (Fil
    $$
    \text{missing\_trigrams}(q, t, r) > 4r \implies \text{OSA}(q, t) > r
    $$
-   *(Ghi chú: Đây là cài đặt đang chạy trong [`Group_01.ipynb`](Group_01/Group_01.ipynb) và [`Group_01.py#L1126-L1137`](Group_01/Group_01.py#L1126-L1137); module [`address_segmentation/approximate.py`](address_segmentation/approximate.py) trong workspace hiện có một bản chỉnh sửa chưa commit tinh chỉnh thêm phép lọc vị trí này.)*
+   Bộ lọc hiện tại còn yêu cầu các vị trí thiếu phải nằm trong vùng bị tác động bởi tối đa $r$ phép sửa. Với gram dài $s$, hoán vị có thể tác động $s+1$ vị trí bắt đầu liên tiếp, xóa $s$, chèn $s-1$; chênh lệch độ dài bắt buộc số phép chèn/xóa tương ứng. Kiểm tra này áp dụng cho cả trigram ($s=3$) và ký tự ($s=1$), trong package và bản xuất standalone.
 
 **b) Quy hoạch động OSA Dải chéo & Thoát sớm theo hàng (`thresholded_osa_distance`):**
 
@@ -386,7 +388,7 @@ $$
 | **2. Exact Retrieval** | Khớp chính xác, không dấu, marker, viết dính, viết tắt | Cửa sổ trượt + bảng băm + guard ngữ cảnh | Hệ điểm cộng tính phân tầng tách biệt bậc dấu ($\ge 25$) & marker |
 | **3. Fast Path** | Tăng tốc tối đa cho địa chỉ sạch | Kiểm tra phủ khoảng toàn bộ từ chữ | Điều kiện phủ $\text{cov}(t.\text{start}) \ge t.\text{end}$ bằng sweep-line $O(|T| + |\mathcal{I}|)$ |
 | **4. Span Extraction** | Khoanh vùng đoạn lỗi & theo dõi tiền tố ngắn | Tách theo `,;\n` và marker; `suspicious` | Sinh giả thuyết theo ranh giới cú pháp, chặn bẫy tiền tố |
-| **5. Fuzzy Recovery** | Sửa lỗi chính tả, đảo chữ trong ngân sách giới hạn | `partitions` / `length_buckets` + 3-gram + OSA | Cận dưới đa tập $L_1$, cận dưới $4r$ trigram, Banded OSA DP $O(n(2k+1))$ |
+| **5. Fuzzy Recovery** | Sửa lỗi chính tả, đảo chữ trong ngân sách giới hạn | `partitions` / `length_buckets` + 3-gram + OSA | Cận dưới đa tập $L_1$, vùng tác động vị trí, Banded OSA DP $O(n(2k+1))$ |
 | **6. Typing Recovery** | Sửa dính chữ & gõ thô Telex/VNI; chặn xóa nhầm thanh | `compact`, `telex`/`vni`, `contradicts_tone` | Khớp tập thanh điệu, đơn điệu mũ/móc, thứ tự bộ phận $\sqsubseteq$ |
 | **7. Joint Selection** | Giải quyết tranh chấp giữa 3 trường & từ chối khi mơ hồ | Không gian bộ ba rời nhau + `ambiguity_margin` | Tập độc lập cực đại có trọng số & Max-Marginal Uniqueness $M_f(l)$ |
 | **8. Output & Eval** | Xuất chuẩn API v2 & thống kê điểm / độ trễ | `Solution.process`, `perf_counter_ns`, `Group_01.xlsx` | Đối sánh chính xác từng trường, tách riêng chi phí khởi tạo và truy vấn |

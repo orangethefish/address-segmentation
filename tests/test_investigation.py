@@ -176,6 +176,9 @@ class InvestigationRegressions(unittest.TestCase):
             ('ĐNguyen Trong Tma', 'street', 'Nguyễn Trọng Tâm'),
             ('Đường nguyen ngoc linh bca', 'street', 'Nguyễn Ngọc Linh Bắc'),
             ('Đường pho nguyen quoc tung noi dia', 'street', 'Phố Nguyễn Quốc Tùng Nối Dài'),
+            # Length-aware block shifts leave enough postings for joined spans.
+            ('ĐPho Nguyen Quang Hipe', 'street', 'Phố Nguyễn Quang Hiệp'),
+            ('ĐPho Nguyen Dinh Nguyen Dogn', 'street', 'Phố Nguyễn Đình Nguyên Đông'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)

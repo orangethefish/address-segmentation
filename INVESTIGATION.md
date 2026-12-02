@@ -1,5 +1,62 @@
 # Codebase & Test-Coverage Investigation
 
+## Length-aware partition displacement follow-up — 2026-12-01
+
+Implemented the next posting-pressure fix after the positional-bound work below.
+Partition retrieval previously searched every intact block within `±radius` of
+its original position, including shifts that could not fit the total edit budget.
+
+- Retrieval now uses the necessary condition `abs(d) + abs(delta - d) <= radius`,
+  where `d` is a block's displacement and `delta` is query length minus target
+  length. The prefix and suffix require those respective numbers of indels.
+  For equal-length strings, one edit allows only shift zero; two edits allow
+  shifts -1, 0 and 1. Substitutions and swaps do not change either length.
+- The intact-block guarantee remains: at most two blocks per OSA edit can be
+  damaged, so at least one of `2k+1` blocks remains searchable. Posting visits
+  still count individually; verification, scoring, ambiguity rules and all hard
+  budgets are unchanged. Prepared index schema remains `ASIDX003`.
+- A 256-decoy regression previously exhausted a 10-posting budget and abstained;
+  it now recovers the source in two visits. Tests retain ambiguity, ordering and
+  one-posting exhaustion controls, check partition recall against the unbounded
+  OSA oracle for repeated characters and mixed edits, and add two scale probes
+  with joined markers. The standalone source and notebook were regenerated.
+
+### Validation and measured outcomes
+
+- **199 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **53 scale probes**, including all 13 new source recoveries,
+  have identical predictions in the exported submission and identical full
+  traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+  Mean posting visits fall **27.0 → 21.0**.
+- **Scale sweep:** all **2,018 previous source recoveries are preserved**, with
+  **13 additional recoveries**, for **2,031/3,476**. Posting-limit hits fall
+  **194 → 171**; exhausted searches fall **406 → 388**. Mean posting visits fall
+  **3,052.0 → 2,875.9**. Candidate-limit hits rise **266 → 268** because two
+  already posting-exhausted searches now reach enough forms to also hit that cap;
+  both still abstain.
+- Exactly **17 scale predictions change**, all from abstention: 13 become source
+  recoveries and four become alternative-label returns. Two alternatives have
+  the same folded catalog body and two differ only by `Đường` / `Phố` aliases
+  after folding. No alternative-label returns occur under exhaustion, and there
+  are no unexpected other-field assignments. These remain source-recovery
+  diagnostics, not independently labelled accuracy; alias policy is unresolved.
+- Warm identify mean/p95 were **20.2/60.7 ms** on scale and **0.369/0.670 ms** on
+  public, each with one timing repetition. These are local observations from
+  separate runs, not a controlled latency improvement claim.
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/displacement-bounds/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/displacement-bounds/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/displacement-bounds/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are the **268 candidate-limit hits**, **171 posting-limit
+hits**, general embedded-marker interpretation and canonical alias policy.
+
 ## Positional-bound recovery follow-up — 2026-12-01
 
 Implemented the next dense-shortlist fix after the partition-retrieval work below.

@@ -1092,11 +1092,23 @@ class Solution:
 
     @staticmethod
     def partition_keys(text: str, length: int, radius: int, field: str):
-        """Enumerate all possible intact target blocks in a query, deterministically."""
+        """Enumerate intact blocks at shifts affordable at both ends of an alignment.
+
+        If an intact block shifts by d and the total length change is delta,
+        its prefix needs at least abs(d) indels and its suffix abs(delta-d).
+        Thus abs(d) + abs(delta-d) <= radius is necessary. Swaps and substitutions
+        cannot pay for either shift. The 2k+1-block recall guarantee still applies.
+        """
+        delta = len(text) - length
+        if abs(delta) > radius:
+            return
+        slack = (radius - abs(delta)) // 2
+        min_shift = min(0, delta) - slack
+        max_shift = max(0, delta) + slack
         for block, (start, end) in enumerate(Solution.partition_bounds(length, radius)):
             width = end - start
             seen = set()
-            for offset in range(max(0, start - radius), min(len(text) - width, start + radius) + 1):
+            for offset in range(max(0, start + min_shift), min(len(text) - width, start + max_shift) + 1):
                 value = text[offset:offset + width]
                 if value not in seen:
                     seen.add(value)

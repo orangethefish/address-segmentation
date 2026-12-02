@@ -58,9 +58,40 @@ class DenseRetrievalTests(unittest.TestCase):
                     if distance <= radius:
                         self.assertTrue(passes_edit_bounds(query, Counter(query), form, radius),
                                         (query, form.folded_text, radius))
+                        found = {candidate.form_id
+                                 for key in partition_keys(query, form.length, radius, 'street')
+                                 for candidate in index.partitions.get(key, ())}
+                        self.assertIn(form.form_id, found, (query, form.folded_text, radius))
                         checked[radius] += 1
         self.assertGreater(checked[1], 500)
         self.assertGreater(checked[2], 4000)
+
+    def test_unaffordable_block_shifts_do_not_consume_posting_budget(self):
+        # Equal-length one-edit matches cannot shift an intact block: doing so
+        # requires both an insertion and a deletion. The old +/-radius lookup
+        # visited every decoy's first block ('bc' at query offset 1).
+        decoys = ['bc' + ''.join(chars) + 'zz' for chars in product('wxyz', repeat=4)]
+        winner = 'abcdefgi'
+        labels = decoys + [winner]
+        address = 'Đường abcdefgh, Hà Nội'
+        config = MatcherConfig(max_postings=10)
+        matcher = AddressMatcher(streets=labels, provinces=['Hà Nội'], config=config)
+        result, trace = matcher.identify_with_trace(address)
+        self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        self.assertLess(trace['budgets']['counts']['postings'], 10)
+        self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'], config=config)
+                         .identify_with_trace(address), (result, trace))
+        ambiguous = AddressMatcher(streets=labels + ['abcdefgk'], config=config)
+        result, trace = ambiguous.identify_with_trace('Đường abcdefgh')
+        self.assertIsNone(result['street'])
+        self.assertFalse(trace['budgets']['exhausted'])
+        limited = AddressMatcher(streets=labels, provinces=['Hà Nội'],
+                                 config=MatcherConfig(max_postings=1))
+        result, trace = limited.identify_with_trace(address)
+        self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+        self.assertTrue(trace['budgets']['exhausted'])
+        self.assertEqual(trace['budgets']['counts']['postings'], 1)
 
     def test_dense_impossible_neighbours_do_not_exhaust_the_shortlist(self):
         query = 'abcdefghijklmno'
