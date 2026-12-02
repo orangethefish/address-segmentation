@@ -194,6 +194,10 @@ class InvestigationRegressions(unittest.TestCase):
             ('Đường pho nguyen ngoc dat abc', 'street', 'Phố Nguyễn Ngọc Đạt Bắc'),
             ('ĐNguyen Hai Son Nma', 'street', 'Nguyễn Hải Sơn Nam'),
             ('ĐPho Nguyen Duy Hoa Noi Dia', 'street', 'Phố Nguyễn Duy Hòa Nối Dài'),
+            # A larger share of the shared candidate budget resolves dense spans.
+            ('Đường nguyen vihn hoa', 'street', 'Nguyễn Vĩnh Hòa'),
+            ('Đường nguyen cong dta', 'street', 'Nguyễn Công Đạt'),
+            ('Đường nguyen hong taon', 'street', 'Nguyễn Hồng Toàn'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)
@@ -209,3 +213,10 @@ class InvestigationRegressions(unittest.TestCase):
                 result, trace = limited.identify_with_trace(address)
                 self.assertTrue(trace['budgets']['exhausted'])
                 self.assertIsNone(result['street'])
+        # The fuzzy shortlist can use most of the shared 64-candidate budget
+        # while leaving room for Telex/VNI and compact hypotheses.
+        for address in ['Đường nguyen huu ahu', 'Đường nguyen vinh hao']:
+            with self.subTest(address=address):
+                _, trace = m.identify_with_trace(address)
+                self.assertFalse(trace['budgets']['exhaustion_flags']['candidates_per_span'])
+                self.assertLessEqual(trace['budgets']['counts']['candidates_per_span'], 64)

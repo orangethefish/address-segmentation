@@ -1726,7 +1726,7 @@ class Solution:
             if self._config.enable_fuzzy:
                 fuzzy_config = self._config
                 if self._typing_index is not None:
-                    fuzzy_config = replace(self._config, max_candidates_per_span=max(1, self._config.max_candidates_per_span // 2))
+                    fuzzy_config = replace(self._config, max_candidates_per_span=max(1, self._config.max_candidates_per_span - max(1, self._config.max_candidates_per_span // 8)))
                 fuzzy_retrieved, fuzzy_verified, budget_trace, exhausted_fields, suspicious_to_abstain = Solution.recover_fuzzy_candidates(span_data, fuzzy_config, self._approx_index)
                 budget_trace['limits']['candidates_per_span'] = self._config.max_candidates_per_span
             if self._typing_index is not None:

@@ -180,7 +180,11 @@ class AddressMatcher:
         if self._config.enable_fuzzy:
             fuzzy_config = self._config
             if self._typing_index is not None:
-                fuzzy_config = replace(self._config, max_candidates_per_span=max(1, self._config.max_candidates_per_span // 2))
+                # Typing recovery uses the same overall candidate budget. Reserve
+                # only a small share for its hypotheses; dense fuzzy spans often
+                # need more than half the budget to finish a complete shortlist.
+                fuzzy_config = replace(self._config, max_candidates_per_span=max(
+                    1, self._config.max_candidates_per_span - max(1, self._config.max_candidates_per_span // 8)))
             (fuzzy_retrieved, fuzzy_verified, budget_trace, exhausted_fields,
              suspicious_to_abstain) = recover_fuzzy_candidates(
                 span_data, fuzzy_config, self._approx_index)

@@ -1,5 +1,41 @@
 # Codebase & Test-Coverage Investigation
 
+## Shared candidate-budget allocation — 2026-12-02
+
+The partition-selection snapshot was revalidated (204 tests) and committed as
+`c0f2793` before this follow-up. The newest scale report's 29 candidate-limit
+hits were dense fuzzy spans: 28 had 33–56 admissible forms, while the matcher
+reserved half of the 64-candidate budget for typing recovery. Fuzzy recovery
+now receives seven eighths of the configured cap (56 by default), leaving eight
+slots for compact, Telex and VNI hypotheses. Explicit smaller budgets remain
+bounded. The standalone submission and notebook were rebuilt.
+
+- All **204 tests pass**; teacher evaluation remains **600/600 fields**, zero
+  exceptions. Targeted scale regressions cover three new source recoveries and
+  formerly truncated dense spans.
+- The **public sweep is unchanged** across 6,724 probes: 6,462 source
+  recoveries, zero other-label returns and zero exhausted searches.
+- The **scale sweep** preserves all 2,176 previous source recoveries and gains
+  10, reaching **2,186/3,476**. Candidate-limit hits fall **29 → 1**; the four
+  posting-limit hits remain. Exhausted searches fall **33 → 5**. Mean posting
+  visits stay at 1,193.2, while mean verifications rise **2.81 → 2.83**.
+- Eleven scale predictions change, all from abstention: ten recover the source
+  label, and one returns the same body under a `Đường` label rather than the
+  source's `Phố` label. This is a source-recovery diagnostic, not labelled
+  accuracy. There are no unexpected other-field assignments. The remaining
+  candidate-limit hit has 72 admissible forms, more than the configured cap.
+- Each of the four posting-limit probes has two plausible nested street spans.
+  Evaluated separately, both spans finish under the posting cap; together they
+  need 12,408–13,568 visits. The `Phố ...` and marker-stripped body interpretations
+  have tied best scores (two probes also tie between `Thanh` and `Thành`). A
+  larger posting budget would still leave these probes ambiguous under the
+  current scoring policy.
+
+Reports are under `reports/recovery-sweep/candidate-budget/`. Remaining work is
+the **one candidate-limit hit**, **four posting-limit hits**, general embedded
+marker interpretation and canonical `Đường`/`Phố` alias policy. Raising fixed
+budgets alone does not resolve label ambiguity or define the alias policy.
+
 ## Length-aware partition selection — 2026-12-02
 
 The preceding character-count-aware footprint work was reviewed, revalidated
