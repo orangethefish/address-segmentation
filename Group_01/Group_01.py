@@ -1135,14 +1135,17 @@ class Solution:
         return groups
 
     @staticmethod
-    def _passes_positional_bound(text: str, grams, size: int, delta: int, radius: int) -> bool:
+    def _passes_positional_bound(text: str, grams, size: int, delta: int, radius: int, required_changes: int) -> bool:
         """Cover missing target grams with the footprints of at most two OSA edits.
 
         An untouched target gram must occur at a displacement affordable at both
         ends of the alignment, just like an intact retrieval block.
-        A swap affects at most size+1 consecutive gram starts, a deletion size,
-        and an insertion size-1. Length differences require abs(delta) indels;
-        allowing every remaining edit a swap-sized footprint is conservative.
+        A swap affects at most size+1 consecutive gram starts, a substitution or
+        deletion size, and an insertion size-1. Character-count deficits require
+        at least required_changes non-swap edits; abs(delta) must be indels.
+        Give other required changes substitution-sized footprints. This also
+        covers a balanced deletion/insertion pair: each footprint is no larger
+        than a substitution's, even when their character-count effects cancel.
         With radius <= 2, the two orders below exhaust the footprint permutations.
         """
         slack = (radius - abs(delta)) // 2
@@ -1157,7 +1160,8 @@ class Solution:
         if not missing:
             return True
         widths = (size if delta > 0 else size - 1,) * abs(delta)
-        widths += (size + 1,) * (radius - abs(delta))
+        widths += (size,) * (required_changes - abs(delta))
+        widths += (size + 1,) * (radius - required_changes)
         for order in (widths, widths[::-1]):
             position = 0
             for width in order:
@@ -1172,10 +1176,11 @@ class Solution:
     def passes_edit_bounds(text: str, counts: Counter, form: 'TargetForm', radius: int) -> bool:
         """Cheap necessary conditions for OSA, never a replacement for verification."""
         common = sum((min(counts.get(char, 0), count) for char, count in form.character_counts))
-        if max(len(text), form.length) - common > radius:
+        required_changes = max(len(text), form.length) - common
+        if required_changes > radius:
             return False
         delta = form.length - len(text)
-        return Solution._passes_positional_bound(text, form.trigrams, 3, delta, radius) and Solution._passes_positional_bound(text, form.folded_text, 1, delta, radius)
+        return Solution._passes_positional_bound(text, form.trigrams, 3, delta, radius, required_changes) and Solution._passes_positional_bound(text, form.folded_text, 1, delta, radius, required_changes)
 
     class ApproximateIndex:
         """Immutable inverted trigram index and length buckets for catalog forms."""

@@ -177,6 +177,77 @@ class DenseRetrievalTests(unittest.TestCase):
             for name, count in trace['budgets']['counts'].items():
                 self.assertLessEqual(count, trace['budgets']['limits'][name])
 
+    def test_character_deficits_limit_swap_footprints_in_dense_shortlists(self):
+        query = 'abcdefghijklmno'
+        decoys = []
+        # Two new letters require two character-changing edits. There is no
+        # budget left for the additional swap, even though its damaged region
+        # can overlap a substitution's. Keep a gap of two to exercise both
+        # gram and character footprints without relying on random fixtures.
+        for first, second in combinations(range(len(query)), 2):
+            for swap in range(len(query) - 1):
+                if min(abs(swap - first), abs(swap - second),
+                       abs(swap + 1 - first), abs(swap + 1 - second)) != 2:
+                    continue
+                chars = list(query)
+                chars[first], chars[second] = 'x', 'y'
+                chars[swap], chars[swap + 1] = chars[swap + 1], chars[swap]
+                decoys.append(''.join(chars))
+        self.assertEqual(len(decoys), 232)
+        index = ApproximateIndex(Catalog(streets=decoys))
+        self.assertTrue(all(osa_distance_reference(query, form.folded_text) == 3
+                            for form in index._forms))
+        # The old swap-sized allowances admitted 104; the tighter necessary
+        # bound admits 14, which full OSA verification must still reject.
+        self.assertEqual(sum(passes_edit_bounds(query, Counter(query), form, 2)
+                             for form in index._forms), 14)
+        winner = 'abcdefghijklmnq'
+        labels = decoys + [winner]
+        address = 'Đường ' + query + ', Hà Nội'
+        result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội']).identify_with_trace(address)
+        self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        self.assertEqual(trace['budgets']['counts']['verifications'], 15)
+        self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'])
+                         .identify_with_trace(address), (result, trace))
+        labels.append('abcdefghijklmnz')
+        result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội']).identify_with_trace(address)
+        self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        for config in (MatcherConfig(max_postings=1), MatcherConfig(max_verifications=1),
+                       MatcherConfig(max_candidates_per_span=1)):
+            result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội'],
+                                          config=config).identify_with_trace(address)
+            self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+            self.assertTrue(trace['budgets']['exhausted'])
+            for name, count in trace['budgets']['counts'].items():
+                self.assertLessEqual(count, trace['budgets']['limits'][name])
+
+    def test_count_aware_footprints_keep_every_two_edit_combination(self):
+        source = 'abcdefghijklmno'
+        # Balanced indels may preserve counts or resemble one substitution;
+        # neither may be mistaken for requiring an actual substitution.
+        queries = [
+            'bcdefghijklmnoa',  # deletion + insertion, unchanged counts
+            'bcdefghijklmnoz',  # deletion + insertion, changed counts
+            'bacdefghijlkmno',  # two swaps
+            'abzdefghijlkmno',  # substitution + swap
+            'abzdefghijklmny',  # two substitutions
+            'abzcdefghijlkmno',  # insertion + swap
+            'abzcdefghijklmny',  # insertion + substitution
+            'abdefghijlkmno',  # deletion + swap
+            'abdefghijklmny',  # deletion + substitution
+            'abzcdefghijklmnoy',  # two insertions
+            'abdefghijlmno',  # two deletions
+        ]
+        source_form = ApproximateIndex(Catalog(streets=[source]))._forms[0]
+        for query in queries:
+            with self.subTest(query=query):
+                self.assertEqual(osa_distance_reference(query, source), 2)
+                self.assertTrue(passes_edit_bounds(query, Counter(query), source_form, 2))
+                reverse_form = ApproximateIndex(Catalog(streets=[query]))._forms[0]
+                self.assertTrue(passes_edit_bounds(source, Counter(source), reverse_form, 2))
+
     def test_partitions_and_bounds_preserve_all_supported_edit_operations(self):
         labels = ['ababa', 'abcabc', 'abcdabc', 'abcabcab', 'abcabcabc',
                   'abcdefghij', 'abc def ghi', 'nguyen thi minh khai']

@@ -1,5 +1,70 @@
 # Codebase & Test-Coverage Investigation
 
+## Character-count-aware edit footprints — 2026-12-02
+
+The preceding gram-displacement work was reviewed, revalidated (200 tests and
+600/600 teacher fields), and committed as `5e90a92` before this follow-up.
+
+The next fix further reduces dense-shortlist pressure. The positional filter
+previously gave every edit not required by the length difference a swap-sized
+damage region, even when character counts required substitutions or indels.
+
+- Let `c = max(query_length, target_length) - common_character_count`, with
+  common characters counted by multiplicity. At least `c` edits must change
+  character counts, so at most `radius - c` edits can be swaps. After allocating
+  the length-required indels, the filter gives the remaining required changes
+  substitution-sized footprints, instead of the larger swap footprints.
+- For gram size `s`, substitutions/deletions affect at most `s` consecutive
+  starts, insertions `s-1`, and swaps `s+1`. Balanced insertion/deletion pairs
+  remain covered: neither footprint exceeds a substitution's. Both footprint
+  orders are checked for the supported radius of at most two. The same rule
+  applies to characters and trigrams; it is a necessary condition only.
+- In a deterministic regression with 232 three-edit decoys, the old filter
+  admitted 104 decoys and exhausted the shortlist after 32 verifications.
+  The new filter admits 14 decoys, which full OSA rejects, and recovers the
+  one-edit source in 15 verifications. Both versions visit 233 postings.
+- Tests cover every two-edit operation combination in both directions,
+  exhaustive repeated-character pairs, mixed-edit oracle comparisons, genuine
+  ambiguity, dictionary ordering and all hard operation limits. Four new scale
+  regression cases cover ordinary/joined markers and longer names. Full OSA,
+  scoring, tone checks, ambiguity rules and budgets are unchanged. Index data
+  remains `ASIDX003`; the standalone source and notebook were regenerated.
+
+### Validation and measured outcomes
+
+- **202 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **77 scale probes**, including all 40 new source recoveries,
+  have identical predictions in the exported submission and identical full
+  traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+- **Scale sweep:** all **2,058 previous source recoveries are preserved**, with
+  **40 additional recoveries**, for **2,098/3,476**. Candidate-limit hits fall
+  **183 → 29**; exhausted searches fall **315 → 192**. Posting-limit hits remain
+  **171**, and posting visits are identical for every probe. Mean verifications
+  fall **4.24 → 2.73**.
+- Exactly **85 scale predictions change**, all from abstention: 40 become source
+  recoveries and 45 become alternative-label returns. Twenty-five alternatives
+  share the folded catalog body; twenty differ only by `Đường` / `Phố` aliases
+  after folding. No alternative-label returns occur under exhaustion, and there
+  are no unexpected other-field assignments. These remain source-recovery
+  diagnostics, not independently labelled accuracy; canonical alias policy is
+  unresolved.
+- Warm identify mean/p95 were **21.3/63.9 ms** on scale and **0.362/0.644 ms** on
+  public, each with one timing repetition. These are separate local observations,
+  not evidence of a latency improvement (preceding scale run: **21.9/64.2 ms**).
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/edit-footprints/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/edit-footprints/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/edit-footprints/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are **171 posting-limit hits**, **29 candidate-limit hits**
+(overlapping), general embedded-marker interpretation and canonical alias policy.
+
 ## Length-aware gram displacement follow-up — 2026-12-02
 
 The preceding partition-displacement work was validated again (199 tests and

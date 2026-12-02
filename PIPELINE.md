@@ -247,6 +247,8 @@ Vận hành theo kiến trúc **Lọc thô $\to$ Kiểm chứng chính xác (Fil
    $$
    Bộ lọc hiện tại còn yêu cầu các vị trí thiếu phải nằm trong vùng bị tác động bởi tối đa $r$ phép sửa. Với gram dài $s$, hoán vị có thể tác động $s+1$ vị trí bắt đầu liên tiếp, xóa $s$, chèn $s-1$; chênh lệch độ dài bắt buộc số phép chèn/xóa tương ứng. Kiểm tra này áp dụng cho cả trigram ($s=3$) và ký tự ($s=1$), trong package và bản xuất standalone. Khi xác định gram còn nguyên vẹn, vị trí xuất hiện cũng phải thỏa cận dịch chuyển hai đầu $|d| + |\Delta-d| \le r$ với $\Delta=|Q|-|T|$, thay vì tìm toàn bộ phạm vi $\pm r$. Nhờ đó, gram chỉ xuất hiện ở vị trí không đủ ngân sách sửa không còn che giấu vùng lỗi.
 
+   Ngoài ra, đặt $c=\max(|Q|,|T|)-\sum_x\min(\mathrm{count}_Q(x),\mathrm{count}_T(x))$. Cần ít nhất $c$ phép sửa làm thay đổi số lượng ký tự, nên chỉ tối đa $r-c$ phép sửa có thể là hoán vị. Sau khi dành $|\Delta|$ vùng cho chèn/xóa bắt buộc, bộ lọc dùng vùng rộng $s$ cho $c-|\Delta|$ phép sửa còn lại và vùng rộng $s+1$ cho tối đa $r-c$ hoán vị. Cặp chèn/xóa cân bằng vẫn được bao phủ vì mỗi vùng của chúng không lớn hơn vùng thay thế ký tự. Đây vẫn chỉ là điều kiện cần; mọi ứng viên còn lại phải qua kiểm chứng OSA đầy đủ.
+
 **b) Quy hoạch động OSA Dải chéo & Thoát sớm theo hàng (`thresholded_osa_distance`):**
 
 Khoảng cách OSA $d(i, j)$ giữa tiền tố $s_1[1..i]$ ($n=|s_1|$) và $s_2[1..j]$ ($m=|s_2|$) thỏa truy hồi:

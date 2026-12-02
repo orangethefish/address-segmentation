@@ -184,6 +184,11 @@ class InvestigationRegressions(unittest.TestCase):
             ('ĐNguyen Hai Uv', 'street', 'Nguyễn Hải Vũ'),
             ('Đường gnuyen hong tona', 'street', 'Nguyễn Hồng Toàn'),
             ('Đường nguyen ngoc lihn bac', 'street', 'Nguyễn Ngọc Linh Bắc'),
+            # Character deficits leave fewer swap-sized damage regions.
+            ('Đường nguyen cnog dat', 'street', 'Nguyễn Công Đạt'),
+            ('ĐNguyen Hong Uv', 'street', 'Nguyễn Hồng Vũ'),
+            ('Đường nguyen huu linh abc', 'street', 'Nguyễn Hữu Linh Bắc'),
+            ('Đường nguyen uhng truong nam', 'street', 'Nguyễn Hùng Trường Nam'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)
