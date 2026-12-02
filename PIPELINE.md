@@ -223,6 +223,7 @@ $$
 Vận hành theo kiến trúc **Lọc thô $\to$ Kiểm chứng chính xác (Filter-and-Verify)** dưới ngân sách đếm thao tác tất định (`max_postings = 12000`, `max_verifications = 2048`, `max_candidates_per_span = 64` hoặc giảm còn `32` khi kết hợp bộ gõ):
 
 1. **Chọn nhóm duyệt tối ưu (`candidate_groups`):** Với mỗi span độ dài $L_q \ge 5$ (không chứa chữ số), duyệt các độ dài mục tiêu $L_t \in [L_q - r, L_q + r]$. Nếu tổng số mục trong các khối `partitions` vượt quá kích thước của `length_buckets[L_t]`, tự động chuyển sang quét thẳng `length_buckets[L_t]` (tránh duyệt lặp các form xuất hiện ở nhiều khối phổ biến).
+   Với $\Delta = |L_q-L_t|$, ít nhất $\Delta$ phép sửa là chèn/xóa, mỗi phép chỉ làm hỏng tối đa một khối. Vì vậy tối đa $2r-\Delta$ khối bị hỏng; chỉ cần chọn $2r-\Delta+1$ khối có tổng posting nhỏ nhất cho từng trường, giữ mọi độ dịch chuyển hợp lệ của các khối đã chọn. Khối không có posting vẫn được tính khi chọn; so sánh với `length_buckets` diễn ra sau bước này. Mọi posting thực sự được duyệt vẫn tính vào ngân sách.
 2. **Lọc cận dưới (`passes_edit_bounds`):** Loại ngay các cặp vi phạm điều kiện cần rẻ tiền, đếm số 3-gram trùng nhau để xếp hạng shortlist.
 3. **Kiểm chứng chính xác (`thresholded_osa_distance`):** Tính khoảng cách OSA có ngưỡng $k \in \{1, 2\}$ (sử dụng `verify_cache` để không lặp lại phép tính trùng). Nếu tìm thấy `0 < dist <= allowed_edits` và `max(L_t, L_q) - dist >= 4`, kiểm tra thêm `literal_alternatives` (loại bản dính nếu tách marker cho khoảng cách nhỏ hơn `< dist`), sau đó chấm điểm.
 

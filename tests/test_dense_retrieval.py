@@ -7,7 +7,7 @@ import unittest
 
 from address_segmentation import AddressMatcher
 from address_segmentation.approximate import (
-    ApproximateIndex, CandidateSpan, partition_keys, passes_edit_bounds,
+    ApproximateIndex, CandidateSpan, candidate_groups, partition_keys, passes_edit_bounds,
     recover_fuzzy_candidates,
 )
 from address_segmentation.catalog import Catalog
@@ -62,9 +62,68 @@ class DenseRetrievalTests(unittest.TestCase):
                                  for key in partition_keys(query, form.length, radius, 'street')
                                  for candidate in index.partitions.get(key, ())}
                         self.assertIn(form.form_id, found, (query, form.folded_text, radius))
+                        selected = {candidate.form_id
+                                    for group in candidate_groups(index, query, form.length, radius, ('street',))
+                                    for candidate in group}
+                        self.assertIn(form.form_id, selected, (query, form.folded_text, radius))
                         checked[radius] += 1
         self.assertGreater(checked[1], 500)
         self.assertGreater(checked[2], 4000)
+
+    def test_required_indels_allow_skipping_common_blocks(self):
+        query = 'abcdefghijklmno'
+        address = 'Đường ' + query + ', Hà Nội'
+        for delta in (-2, -1, 1, 2):
+            winner = query[:delta] if delta < 0 else query + 'uv'[:delta]
+            competitor = query[-delta:] if delta < 0 else query + 'xy'[:delta]
+            length = len(winner)
+            first_block = query[:length // 5]
+            decoys = [first_block + ''.join(chars) + 'z' * (length - len(first_block) - 4)
+                      for chars in product('wxyz', repeat=4)]
+            labels = decoys + [winner]
+            with self.subTest(delta=delta):
+                index = ApproximateIndex(Catalog(streets=labels))
+                old_visits = sum(len(index.partitions.get(key, ()))
+                                 for key in partition_keys(query, length, 2, 'street'))
+                self.assertGreater(old_visits, 256)
+                groups = candidate_groups(index, query, length, 2, ('street',))
+                self.assertLessEqual(sum(map(len, groups)), 4)
+                config = MatcherConfig(max_postings=10)
+                result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội'], config=config)\
+                    .identify_with_trace(address)
+                self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+                self.assertFalse(trace['budgets']['exhausted'])
+                self.assertLessEqual(trace['budgets']['counts']['postings'], 4)
+                self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'], config=config)
+                                 .identify_with_trace(address), (result, trace))
+                result, trace = AddressMatcher(streets=labels + [competitor], config=config)\
+                    .identify_with_trace('Đường ' + query)
+                self.assertIsNone(result['street'])
+                self.assertFalse(trace['budgets']['exhausted'])
+                for limited in (MatcherConfig(max_postings=1), MatcherConfig(max_verifications=1),
+                                MatcherConfig(max_candidates_per_span=1)):
+                    result, trace = AddressMatcher(streets=labels + [competitor], provinces=['Hà Nội'],
+                                                  config=limited).identify_with_trace(address)
+                    self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+                    self.assertTrue(trace['budgets']['exhausted'])
+                    for name, count in trace['budgets']['counts'].items():
+                        self.assertLessEqual(count, trace['budgets']['limits'][name])
+
+    def test_block_selection_preserves_each_field_and_empty_blocks(self):
+        labels = ['abcdefghijklmno', 'abcabcabc', 'ababa']
+        index = ApproximateIndex(Catalog(streets=labels, wards=labels, provinces=labels))
+        fields = ('street', 'ward', 'province')
+        for label in labels:
+            for query in one_edit(label):
+                for radius in (1, 2) if len(label) >= 9 else (1,):
+                    groups = candidate_groups(index, query, len(label), radius, fields)
+                    found = {form.form_id for group in groups for form in group}
+                    expected = {form.form_id for form in index._forms if form.length == len(label)
+                                and osa_distance_reference(query, form.folded_text) <= radius}
+                    self.assertTrue(expected <= found, (query, label, radius))
+                    self.assertLessEqual(sum(map(len, groups)), len(index.length_buckets[len(label)]))
+        self.assertEqual(candidate_groups(index, 'zzzzzz', 5, 1, fields), [])
+        self.assertEqual(candidate_groups(index, 'zzzzzzzz', 5, 1, fields), ())
 
     def test_unaffordable_block_shifts_do_not_consume_posting_budget(self):
         # Equal-length one-edit matches cannot shift an intact block: doing so
@@ -273,6 +332,10 @@ class DenseRetrievalTests(unittest.TestCase):
                          for key in partition_keys(query, len(text), radius, 'street')
                          for candidate in index.partitions.get(key, ())}
                 self.assertIn(form.form_id, found, (query, text, distance))
+                selected = {candidate.form_id
+                            for group in candidate_groups(index, query, len(text), radius, ('street',))
+                            for candidate in group}
+                self.assertIn(form.form_id, selected, (query, text, distance))
                 self.assertTrue(passes_edit_bounds(query, Counter(query), form, radius),
                                 (query, text, distance))
         self.assertGreater(checked[1], 100)

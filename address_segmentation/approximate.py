@@ -124,20 +124,38 @@ def partition_keys(text: str, length: int, radius: int, field: str):
 def candidate_groups(index, text: str, length: int, radius: int, fields):
     """Choose the complete traversal with fewer posting visits for this length.
 
+    A length difference forces at least abs(delta) indels, each damaging at
+    most one target block; other edits damage at most two. Thus any
+    2*radius-abs(delta)+1 blocks contain an intact block. Per field, choose
+    that many cheapest blocks, retaining every affordable shift of each.
     Common blocks can repeat a form in multiple postings. Falling back to the
     length bucket prevents that duplication from costing more than a full scan.
     Prepared lists expose their size without materializing forms or entries.
     """
+    delta = abs(len(text) - length)
+    if delta > radius:
+        return ()
     bucket = index.length_buckets.get(length, ())
+    if not bucket:
+        return ()
+    needed = 2 * radius - delta + 1
     groups, count = [], 0
     for field in fields:
+        blocks = [[] for _ in range(2 * radius + 1)]
+        sizes = [0] * len(blocks)
         for key in partition_keys(text, length, radius, field):
             group = index.partitions.get(key, ())
-            count += len(group)
+            if group:
+                blocks[key[3]].append(group)
+                sizes[key[3]] += len(group)
+        # Empty blocks also count toward the guarantee. Omitting them from
+        # selection would waste visits when few blocks match the query.
+        selected = sorted(range(len(blocks)), key=lambda block: (sizes[block], block))[:needed]
+        for block in sorted(selected):
+            count += sizes[block]
             if count >= len(bucket):
                 return (bucket,)
-            if group:
-                groups.append(group)
+            groups.extend(blocks[block])
     return groups
 
 

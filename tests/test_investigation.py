@@ -189,6 +189,11 @@ class InvestigationRegressions(unittest.TestCase):
             ('ĐNguyen Hong Uv', 'street', 'Nguyễn Hồng Vũ'),
             ('Đường nguyen huu linh abc', 'street', 'Nguyễn Hữu Linh Bắc'),
             ('Đường nguyen uhng truong nam', 'street', 'Nguyễn Hùng Trường Nam'),
+            # Required indels let retrieval skip common partition blocks.
+            ('Đường pho nguyen hung huy anm', 'street', 'Phố Nguyễn Hùng Huy Nam'),
+            ('Đường pho nguyen ngoc dat abc', 'street', 'Phố Nguyễn Ngọc Đạt Bắc'),
+            ('ĐNguyen Hai Son Nma', 'street', 'Nguyễn Hải Sơn Nam'),
+            ('ĐPho Nguyen Duy Hoa Noi Dia', 'street', 'Phố Nguyễn Duy Hòa Nối Dài'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)
@@ -196,9 +201,11 @@ class InvestigationRegressions(unittest.TestCase):
                 self.assertFalse(trace['budgets']['exhausted'])
                 for name, count in trace['budgets']['counts'].items():
                     self.assertLessEqual(count, trace['budgets']['limits'][name])
-        # The broad sweep found these incomplete prefixes at default scale budgets.
+        # These now recover at default budgets; incomplete prefixes must still
+        # abstain when an explicitly smaller posting budget truncates the search.
+        limited = AddressMatcher(**dictionaries, config=MatcherConfig(max_postings=100))
         for address in ['Đường pho nguyen hung huy anm', 'Đường pho nguyen ngoc dat abc']:
             with self.subTest(address=address):
-                result, trace = m.identify_with_trace(address)
+                result, trace = limited.identify_with_trace(address)
                 self.assertTrue(trace['budgets']['exhausted'])
                 self.assertIsNone(result['street'])
