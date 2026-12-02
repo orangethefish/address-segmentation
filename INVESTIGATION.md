@@ -1,5 +1,382 @@
 # Codebase & Test-Coverage Investigation
 
+Sections are newest first. The original audit and its “Not Yet Implemented”
+recommendations at the end are historical; subsequent follow-ups completed many
+of those items. Use the newest remaining-priority list for current work.
+
+## Exact canonical street-label precedence — 2026-12-02
+
+A shared street body exposed a label error: with both `Đường Hòa Bình` and
+`Phố Hòa Bình` in the dictionary, the exact input `Phố Hòa Bình` returned
+`Đường Hòa Bình`. The latter's marker-plus-body score (115) exceeded the
+former's literal full-label score (100). Selection now suppresses that
+same-span, same-field body interpretation when an exact full canonical spelling
+is present. It preserves joined-marker ambiguity, where `PBình` can still mean
+the literal label or `P` + `Bình`.
+
+All **205 tests pass**. Both recovery sweeps have identical predictions to the
+candidate-budget baseline: **6,462/6,724** public and **2,186/3,476** scale
+source recoveries, with no prior source recoveries lost. Reports are under
+`reports/recovery-sweep/alias-precedence/`. General `Đường`/`Phố` alias policy
+for bare or misspelled bodies remains unresolved; indexing every `Phố` label as
+a generic prefix caused multiple scale regressions and was not retained.
+
+## Shared candidate-budget allocation — 2026-12-02
+
+The partition-selection snapshot was revalidated (204 tests) and committed as
+`c0f2793` before this follow-up. The newest scale report's 29 candidate-limit
+hits were dense fuzzy spans: 28 had 33–56 admissible forms, while the matcher
+reserved half of the 64-candidate budget for typing recovery. Fuzzy recovery
+now receives seven eighths of the configured cap (56 by default), leaving eight
+slots for compact, Telex and VNI hypotheses. Explicit smaller budgets remain
+bounded. The standalone submission and notebook were rebuilt.
+
+- All **204 tests pass**; teacher evaluation remains **600/600 fields**, zero
+  exceptions. Targeted scale regressions cover three new source recoveries and
+  formerly truncated dense spans.
+- The **public sweep is unchanged** across 6,724 probes: 6,462 source
+  recoveries, zero other-label returns and zero exhausted searches.
+- The **scale sweep** preserves all 2,176 previous source recoveries and gains
+  10, reaching **2,186/3,476**. Candidate-limit hits fall **29 → 1**; the four
+  posting-limit hits remain. Exhausted searches fall **33 → 5**. Mean posting
+  visits stay at 1,193.2, while mean verifications rise **2.81 → 2.83**.
+- Eleven scale predictions change, all from abstention: ten recover the source
+  label, and one returns the same body under a `Đường` label rather than the
+  source's `Phố` label. This is a source-recovery diagnostic, not labelled
+  accuracy. There are no unexpected other-field assignments. The remaining
+  candidate-limit hit has 72 admissible forms, more than the configured cap.
+- Each of the four posting-limit probes has two plausible nested street spans.
+  Evaluated separately, both spans finish under the posting cap; together they
+  need 12,408–13,568 visits. The `Phố ...` and marker-stripped body interpretations
+  have tied best scores (two probes also tie between `Thanh` and `Thành`). A
+  larger posting budget would still leave these probes ambiguous under the
+  current scoring policy.
+- The sole remaining candidate-limit probe (`Đường nguyen thanh taun bac`)
+  was also rerun with 128 and 256 candidate slots. It no longer exhausted the
+  budget, but two labels (`Nguyễn Thanh Tuấn Bắc` and `Nguyễn Thành Tuấn Bắc`)
+  tied at the best score, so selection still abstained. All five remaining
+  limit hits therefore reflect unresolved interpretations rather than hidden
+  recoveries in this sampled corpus.
+
+Reports are under `reports/recovery-sweep/candidate-budget/`. Remaining work is
+the **one candidate-limit hit**, **four posting-limit hits**, general embedded
+marker interpretation and canonical `Đường`/`Phố` alias policy. Raising fixed
+budgets alone does not resolve label ambiguity or define the alias policy.
+
+## Length-aware partition selection — 2026-12-02
+
+The preceding character-count-aware footprint work was reviewed, revalidated
+(202 tests and 600/600 teacher fields), and committed as `266107a` before this
+follow-up.
+
+The next fix addresses posting pressure. Retrieval previously visited all
+`2r+1` partition blocks, even when a length difference forced edits that could
+not damage two blocks.
+
+- Let `d = abs(query_length - target_length)`. At least `d` edits must be
+  insertions/deletions, each damaging at most one target block. Other OSA edits
+  damage at most two, so at most `2r-d` blocks can be damaged. Any `2r-d+1`
+  blocks therefore contain an intact block. Retrieval chooses that many blocks
+  with the fewest postings **per field**, including empty blocks in the choice,
+  and retains all affordable shifts of every selected block.
+- The length-bucket fallback is chosen after block selection. Every visited
+  posting, including duplicates, still counts. Selection reads posting lengths
+  without materializing prepared forms or entries. Existing index data remains
+  compatible (`ASIDX003`); generated standalone source and notebook were rebuilt.
+- Four deterministic fixtures each contain 256 decoys and a source differing
+  by one or two insertions/deletions. Previously all four exhausted a ten-visit
+  budget and abstained; now they recover with 2–4 posting visits. Tests preserve
+  genuine ambiguity, dictionary-order invariance and all hard operation limits.
+- Exhaustive repeated-character and mixed-edit oracle checks now also validate
+  the selected traversal. Multi-field, empty-block and lazy prepared-index checks
+  cover the selection details. Full OSA verification, scoring, tone checks,
+  candidate limits and exhaustion abstention remain unchanged.
+- Two scale tests that previously expected default-budget exhaustion now recover
+  the full names `Phố Nguyễn Hùng Huy Nam` and `Phố Nguyễn Ngọc Đạt Bắc`.
+  Their incomplete-prefix abstention checks remain under an explicit 100-posting
+  budget. Two additional regressions cover joined markers and a longer name.
+
+### Validation and measured outcomes
+
+- **204 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **110 scale probes**, including all 78 new source recoveries,
+  have identical predictions in the exported submission and identical full
+  traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+  Mean posting visits fall **21.0 → 11.3**.
+- **Scale sweep:** all **2,098 previous source recoveries are preserved**, with
+  **78 additional recoveries**, for **2,176/3,476**. Posting-limit hits fall
+  **171 → 4**; exhausted searches fall **192 → 33**. Candidate-limit hits remain
+  **29**. Mean posting visits fall **2,875.9 → 1,193.2**, with no probe visiting
+  more postings in either corpus. Mean verifications rise **2.73 → 2.81** as
+  previously truncated searches can finish.
+- Exactly **126 scale predictions change**, all from abstention: 78 become source
+  recoveries and 48 become alternative-label returns. Twenty-nine alternatives
+  share the folded catalog body; nineteen differ only by `Đường` / `Phố` aliases
+  after folding. No alternative-label returns occur under exhaustion, and there
+  are no unexpected other-field assignments. These are source-recovery
+  diagnostics, not independently labelled accuracy; canonical alias policy
+  remains unresolved.
+- Warm identify mean/p95 were **18.5/57.0 ms** on scale and **0.370/0.654 ms** on
+  public, each with one timing repetition. These are separate local observations,
+  not a controlled latency improvement claim (preceding scale: **21.3/63.9 ms**).
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/partition-selection/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/partition-selection/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/partition-selection/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are **29 candidate-limit hits**, **4 posting-limit hits**,
+general embedded-marker interpretation and canonical alias policy.
+
+## Character-count-aware edit footprints — 2026-12-02
+
+The preceding gram-displacement work was reviewed, revalidated (200 tests and
+600/600 teacher fields), and committed as `5e90a92` before this follow-up.
+
+The next fix further reduces dense-shortlist pressure. The positional filter
+previously gave every edit not required by the length difference a swap-sized
+damage region, even when character counts required substitutions or indels.
+
+- Let `c = max(query_length, target_length) - common_character_count`, with
+  common characters counted by multiplicity. At least `c` edits must change
+  character counts, so at most `radius - c` edits can be swaps. After allocating
+  the length-required indels, the filter gives the remaining required changes
+  substitution-sized footprints, instead of the larger swap footprints.
+- For gram size `s`, substitutions/deletions affect at most `s` consecutive
+  starts, insertions `s-1`, and swaps `s+1`. Balanced insertion/deletion pairs
+  remain covered: neither footprint exceeds a substitution's. Both footprint
+  orders are checked for the supported radius of at most two. The same rule
+  applies to characters and trigrams; it is a necessary condition only.
+- In a deterministic regression with 232 three-edit decoys, the old filter
+  admitted 104 decoys and exhausted the shortlist after 32 verifications.
+  The new filter admits 14 decoys, which full OSA rejects, and recovers the
+  one-edit source in 15 verifications. Both versions visit 233 postings.
+- Tests cover every two-edit operation combination in both directions,
+  exhaustive repeated-character pairs, mixed-edit oracle comparisons, genuine
+  ambiguity, dictionary ordering and all hard operation limits. Four new scale
+  regression cases cover ordinary/joined markers and longer names. Full OSA,
+  scoring, tone checks, ambiguity rules and budgets are unchanged. Index data
+  remains `ASIDX003`; the standalone source and notebook were regenerated.
+
+### Validation and measured outcomes
+
+- **202 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **77 scale probes**, including all 40 new source recoveries,
+  have identical predictions in the exported submission and identical full
+  traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+- **Scale sweep:** all **2,058 previous source recoveries are preserved**, with
+  **40 additional recoveries**, for **2,098/3,476**. Candidate-limit hits fall
+  **183 → 29**; exhausted searches fall **315 → 192**. Posting-limit hits remain
+  **171**, and posting visits are identical for every probe. Mean verifications
+  fall **4.24 → 2.73**.
+- Exactly **85 scale predictions change**, all from abstention: 40 become source
+  recoveries and 45 become alternative-label returns. Twenty-five alternatives
+  share the folded catalog body; twenty differ only by `Đường` / `Phố` aliases
+  after folding. No alternative-label returns occur under exhaustion, and there
+  are no unexpected other-field assignments. These remain source-recovery
+  diagnostics, not independently labelled accuracy; canonical alias policy is
+  unresolved.
+- Warm identify mean/p95 were **21.3/63.9 ms** on scale and **0.362/0.644 ms** on
+  public, each with one timing repetition. These are separate local observations,
+  not evidence of a latency improvement (preceding scale run: **21.9/64.2 ms**).
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/edit-footprints/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/edit-footprints/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/edit-footprints/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are **171 posting-limit hits**, **29 candidate-limit hits**
+(overlapping), general embedded-marker interpretation and canonical alias policy.
+
+## Length-aware gram displacement follow-up — 2026-12-02
+
+The preceding partition-displacement work was validated again (199 tests and
+600/600 teacher fields) and committed as `68b1830` before this follow-up.
+
+The next fix applies the same necessary displacement condition to the positional
+character/trigram filter. Previously, that filter searched every gram within
+`±radius` even when the prefix and suffix could not both fit the edit budget.
+An impossible occurrence could therefore conceal a damaged region and allow a
+three-edit name to occupy the bounded shortlist.
+
+- An untouched gram must now occur at shift `d` satisfying
+  `abs(d) + abs(delta - d) <= radius`, where `delta` is query length minus target
+  length. Other grams count as missing and must fit the existing edit-footprint
+  bound. This applies to characters and trigrams, including repeated occurrences.
+- A regression with 242 three-edit decoys previously admitted 142 of them and
+  exhausted the shortlist. The default matcher abstained after 32 verifications.
+  It now rejects all decoys and recovers the one-edit source with one verification;
+  both versions visit the same 243 postings. Ordering, genuine ambiguity and
+  posting/verification/candidate exhaustion controls remain covered.
+- Existing exhaustive repeated-character and mixed-edit oracle tests still pass.
+  Full OSA verification, scoring, ambiguity rules, tone checks and all hard
+  operation budgets are unchanged. No index data changes are needed (`ASIDX003`).
+  The standalone source and notebook were regenerated.
+
+
+### Validation and measured outcomes
+
+- **200 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  Four new scale regression probes cover ordinary and joined markers, a two-swap
+  input, and a longer name. An additional **67 scale probes**, including all
+  27 new source recoveries, have identical predictions in the exported submission
+  and identical full traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+- **Scale sweep:** all **2,031 previous source recoveries are preserved**, with
+  **27 additional recoveries**, for **2,058/3,476**. Candidate-limit hits fall
+  **268 → 183**; exhausted searches fall **388 → 315**. Posting-limit hits remain
+  **171**, and posting visits are identical for every probe. Mean verifications
+  fall **4.68 → 4.24**.
+- Exactly **63 scale predictions change**, all from abstention: 27 become source
+  recoveries and 36 become alternative-label returns. Thirty alternatives share
+  the folded catalog body; six differ only by `Đường` / `Phố` aliases after
+  folding. There are no other-label returns under exhaustion and no unexpected
+  other-field assignments. These are source-recovery diagnostics, not independently
+  labelled accuracy; canonical alias selection remains unresolved.
+- Warm identify mean/p95 were **21.9/64.2 ms** on scale and **0.348/0.616 ms** on
+  public, each with one timing repetition. These are separate local observations,
+  not evidence of a latency improvement (preceding scale run: **20.2/60.7 ms**).
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/gram-displacement/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/gram-displacement/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/gram-displacement/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are the **183 candidate-limit hits**, **171 posting-limit
+hits**, general embedded-marker interpretation and canonical alias policy.
+
+## Length-aware partition displacement follow-up — 2026-12-01
+
+Implemented the next posting-pressure fix after the positional-bound work below.
+Partition retrieval previously searched every intact block within `±radius` of
+its original position, including shifts that could not fit the total edit budget.
+
+- Retrieval now uses the necessary condition `abs(d) + abs(delta - d) <= radius`,
+  where `d` is a block's displacement and `delta` is query length minus target
+  length. The prefix and suffix require those respective numbers of indels.
+  For equal-length strings, one edit allows only shift zero; two edits allow
+  shifts -1, 0 and 1. Substitutions and swaps do not change either length.
+- The intact-block guarantee remains: at most two blocks per OSA edit can be
+  damaged, so at least one of `2k+1` blocks remains searchable. Posting visits
+  still count individually; verification, scoring, ambiguity rules and all hard
+  budgets are unchanged. Prepared index schema remains `ASIDX003`.
+- A 256-decoy regression previously exhausted a 10-posting budget and abstained;
+  it now recovers the source in two visits. Tests retain ambiguity, ordering and
+  one-posting exhaustion controls, check partition recall against the unbounded
+  OSA oracle for repeated characters and mixed edits, and add two scale probes
+  with joined markers. The standalone source and notebook were regenerated.
+
+### Validation and measured outcomes
+
+- **199 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **53 scale probes**, including all 13 new source recoveries,
+  have identical predictions in the exported submission and identical full
+  traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**, with **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and no exhaustion.
+  Mean posting visits fall **27.0 → 21.0**.
+- **Scale sweep:** all **2,018 previous source recoveries are preserved**, with
+  **13 additional recoveries**, for **2,031/3,476**. Posting-limit hits fall
+  **194 → 171**; exhausted searches fall **406 → 388**. Mean posting visits fall
+  **3,052.0 → 2,875.9**. Candidate-limit hits rise **266 → 268** because two
+  already posting-exhausted searches now reach enough forms to also hit that cap;
+  both still abstain.
+- Exactly **17 scale predictions change**, all from abstention: 13 become source
+  recoveries and four become alternative-label returns. Two alternatives have
+  the same folded catalog body and two differ only by `Đường` / `Phố` aliases
+  after folding. No alternative-label returns occur under exhaustion, and there
+  are no unexpected other-field assignments. These remain source-recovery
+  diagnostics, not independently labelled accuracy; alias policy is unresolved.
+- Warm identify mean/p95 were **20.2/60.7 ms** on scale and **0.369/0.670 ms** on
+  public, each with one timing repetition. These are local observations from
+  separate runs, not a controlled latency improvement claim.
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/displacement-bounds/`. Reproduce with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/displacement-bounds/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/displacement-bounds/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are the **268 candidate-limit hits**, **171 posting-limit
+hits**, general embedded-marker interpretation and canonical alias policy.
+
+## Positional-bound recovery follow-up — 2026-12-01
+
+Implemented the next dense-shortlist fix after the partition-retrieval work below.
+The previous pruning counted missing trigrams without considering how far apart
+they occurred. Several separated damaged regions could pass that bound even when
+they required more than two edits, filling the shortlist with impossible names.
+
+- Retrieval now checks whether missing target trigrams and characters can fit
+  inside the regions affected by the supported one or two OSA edits. A swap can
+  disrupt at most four consecutive trigram starts, a deletion three, and an
+  insertion two. Required insertions/deletions from the length difference further
+  constrain those regions. The analogous character bound catches displaced
+  letters that the trigram bound alone cannot reject.
+- These are necessary conditions only. Full OSA verification, scoring, ambiguity
+  handling, tone checks and all operation limits remain unchanged. Every posting
+  visit is still counted, and exhausted searches still abstain. The bounds reuse
+  existing form metadata; the prepared index schema remains `ASIDX003`.
+- Regression tests cover formerly admissible three-edit neighbours, exhaustive
+  repeated-character pairs at both radii, mixed edit operations, a dense fixture
+  with more than 64 impossible neighbours, genuine ambiguity, ordering, and hard
+  budgets. Five new scale recovery cases cover ordinary, joined and embedded
+  marker inputs. The standalone source and notebook were regenerated.
+
+### Validation and measured outcomes
+
+- **198 tests pass**; teacher data remains **600/600 fields**, zero exceptions.
+  An additional **117 scale probes**, including all 77 new recoveries, have
+  identical predictions across the package and exported submission, and identical
+  full traces across source, prepared and bundled prepared runtimes.
+- **Public sweep:** all **6,724 predictions are unchanged**: **6,462 source
+  recoveries**, zero other-label returns, zero unexpected fields and zero
+  exhausted searches.
+- **Scale sweep:** all **1,941 previous source recoveries are preserved**, with
+  **77 additional recoveries**, for **2,018/3,476**. Exhausted searches fall
+  **658 → 406**. Candidate-limit hits fall **548 → 266**; posting-limit hits
+  remain **194**, with overlap between the flags. Posting counts are unchanged.
+- Exactly **206 scale predictions change**, all from abstention: 77 become source
+  recoveries and 129 become alternative-label returns. Those alternatives have
+  either the same folded catalog body (90) or the same spelling after removing
+  `Đường` / `Phố` street aliases (39). There are zero alternative-label returns
+  under exhaustion and zero unexpected other-field assignments. Canonical alias
+  selection remains unresolved; these are source-recovery diagnostics, not
+  independently labelled accuracy.
+- The additional pruning has a CPU cost. Warm identify mean/p95 were
+  **23.4/72.3 ms** on the scale corpus and **0.389/0.768 ms** on the public corpus
+  with one timing repetition. The preceding runs recorded **21.4/64.3 ms** and
+  **0.327/0.599 ms**, respectively, over three repetitions. These are separate
+  local observations; this follow-up makes no latency improvement claim.
+
+Artifacts, matching probe hashes and case-level comparisons are under
+`reports/recovery-sweep/positional-bounds/`. Reproduce the sweeps with:
+
+```sh
+python3 -m tools.sweep_recovery --teacher-dir teacher-info/v2_2_level_address --output-dir reports/recovery-sweep/positional-bounds/public --repetitions 1
+python3 -m tools.sweep_recovery --dictionary reports/recovery-sweep/scale-data/dictionary.json --output-dir reports/recovery-sweep/positional-bounds/scale --per-bucket 5 --repetitions 1
+```
+
+Remaining priorities are the **266 candidate-limit hits**, **194 posting-limit
+hits**, general embedded-marker interpretation and canonical alias policy.
+Broader format and typing extensions from the original audit remain open.
+
 ## Dense-dictionary recovery follow-up — 2026-11-30
 
 Implemented the next priority after the false-positive follow-up: reduce dense

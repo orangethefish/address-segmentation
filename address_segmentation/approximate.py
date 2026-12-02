@@ -98,11 +98,23 @@ def partition_bounds(length: int, radius: int):
 
 
 def partition_keys(text: str, length: int, radius: int, field: str):
-    """Enumerate all possible intact target blocks in a query, deterministically."""
+    """Enumerate intact blocks at shifts affordable at both ends of an alignment.
+
+    If an intact block shifts by d and the total length change is delta,
+    its prefix needs at least abs(d) indels and its suffix abs(delta-d).
+    Thus abs(d) + abs(delta-d) <= radius is necessary. Swaps and substitutions
+    cannot pay for either shift. The 2k+1-block recall guarantee still applies.
+    """
+    delta = len(text) - length
+    if abs(delta) > radius:
+        return
+    slack = (radius - abs(delta)) // 2
+    min_shift = min(0, delta) - slack
+    max_shift = max(0, delta) + slack
     for block, (start, end) in enumerate(partition_bounds(length, radius)):
         width = end - start
         seen = set()
-        for offset in range(max(0, start - radius), min(len(text) - width, start + radius) + 1):
+        for offset in range(max(0, start + min_shift), min(len(text) - width, start + max_shift) + 1):
             value = text[offset:offset + width]
             if value not in seen:
                 seen.add(value)
@@ -112,42 +124,73 @@ def partition_keys(text: str, length: int, radius: int, field: str):
 def candidate_groups(index, text: str, length: int, radius: int, fields):
     """Choose the complete traversal with fewer posting visits for this length.
 
+    A length difference forces at least abs(delta) indels, each damaging at
+    most one target block; other edits damage at most two. Thus any
+    2*radius-abs(delta)+1 blocks contain an intact block. Per field, choose
+    that many cheapest blocks, retaining every affordable shift of each.
     Common blocks can repeat a form in multiple postings. Falling back to the
     length bucket prevents that duplication from costing more than a full scan.
     Prepared lists expose their size without materializing forms or entries.
     """
+    delta = abs(len(text) - length)
+    if delta > radius:
+        return ()
     bucket = index.length_buckets.get(length, ())
+    if not bucket:
+        return ()
+    needed = 2 * radius - delta + 1
     groups, count = [], 0
     for field in fields:
+        blocks = [[] for _ in range(2 * radius + 1)]
+        sizes = [0] * len(blocks)
         for key in partition_keys(text, length, radius, field):
             group = index.partitions.get(key, ())
-            count += len(group)
+            if group:
+                blocks[key[3]].append(group)
+                sizes[key[3]] += len(group)
+        # Empty blocks also count toward the guarantee. Omitting them from
+        # selection would waste visits when few blocks match the query.
+        selected = sorted(range(len(blocks)), key=lambda block: (sizes[block], block))[:needed]
+        for block in sorted(selected):
+            count += sizes[block]
             if count >= len(bucket):
                 return (bucket,)
-            if group:
-                groups.append(group)
+            groups.extend(blocks[block])
     return groups
 
 
-def _passes_positional_bound(text: str, grams, size: int, delta: int, radius: int) -> bool:
+def _passes_positional_bound(
+    text: str, grams, size: int, delta: int, radius: int, required_changes: int,
+) -> bool:
     """Cover missing target grams with the footprints of at most two OSA edits.
 
-    An untouched target gram must occur within +/-radius of its old position.
-    A swap affects at most size+1 consecutive gram starts, a deletion size,
-    and an insertion size-1. Length differences require abs(delta) indels;
-    allowing every remaining edit a swap-sized footprint is conservative.
+    An untouched target gram must occur at a displacement affordable at both
+    ends of the alignment, just like an intact retrieval block.
+    A swap affects at most size+1 consecutive gram starts, a substitution or
+    deletion size, and an insertion size-1. Character-count deficits require
+    at least required_changes non-swap edits; abs(delta) must be indels.
+    Give other required changes substitution-sized footprints. This also
+    covers a balanced deletion/insertion pair: each footprint is no larger
+    than a substitution's, even when their character-count effects cancel.
     With radius <= 2, the two orders below exhaust the footprint permutations.
     """
+    # Here delta is target length minus query length (opposite to partition_keys).
+    # Shifting an untouched gram by d costs at least abs(d) + abs(-delta-d)
+    # indels across its prefix and suffix. Damaged grams are covered below.
+    slack = (radius - abs(delta)) // 2
+    min_shift = min(0, -delta) - slack
+    max_shift = max(0, -delta) + slack
     missing = []
     for offset, gram in enumerate(grams):
-        if text.find(gram, max(0, offset - radius), offset + radius + size) < 0:
+        if text.find(gram, max(0, offset + min_shift), offset + max_shift + size) < 0:
             missing.append(offset)
             if len(missing) > (size + 1) * radius:
                 return False
     if not missing:
         return True
     widths = (size if delta > 0 else size - 1,) * abs(delta)
-    widths += (size + 1,) * (radius - abs(delta))
+    widths += (size,) * (required_changes - abs(delta))
+    widths += (size + 1,) * (radius - required_changes)
     for order in (widths, widths[::-1]):
         position = 0
         for width in order:
@@ -164,11 +207,12 @@ def _passes_positional_bound(text: str, grams, size: int, delta: int, radius: in
 def passes_edit_bounds(text: str, counts: Counter, form: TargetForm, radius: int) -> bool:
     """Cheap necessary conditions for OSA, never a replacement for verification."""
     common = sum(min(counts.get(char, 0), count) for char, count in form.character_counts)
-    if max(len(text), form.length) - common > radius:
+    required_changes = max(len(text), form.length) - common
+    if required_changes > radius:
         return False
     delta = form.length - len(text)
-    return (_passes_positional_bound(text, form.trigrams, 3, delta, radius)
-            and _passes_positional_bound(text, form.folded_text, 1, delta, radius))
+    return (_passes_positional_bound(text, form.trigrams, 3, delta, radius, required_changes)
+            and _passes_positional_bound(text, form.folded_text, 1, delta, radius, required_changes))
 
 
 class ApproximateIndex:

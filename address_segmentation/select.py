@@ -50,6 +50,18 @@ def supersede_contained_prefixes(candidates: list[Candidate]) -> list[Candidate]
         by_start.setdefault(candidate.start, []).append(candidate)
     starts = sorted(by_start)
     removed = set()
+    # A literal full canonical spelling is stronger than a different entry's
+    # marker-plus-body interpretation of the identical text. This matters when
+    # both "Phố X" and "Đường X" are catalog labels: "Phố X" is exact evidence
+    # for the former, even though "Phố" can also act as a street marker.
+    for candidate in candidates:
+        if candidate.path != "exact" or "exact_full" not in candidate.reasons:
+            continue
+        for other in by_start[candidate.start]:
+            if (other is not candidate and other.end == candidate.end
+                    and other.field == candidate.field and other.path == "exact"
+                    and "exact_body" in other.reasons):
+                removed.add(id(other))
     for longer in candidates:
         # Compare only candidates inside this occurrence, rather than scanning all
         # repeated names elsewhere in a long input.

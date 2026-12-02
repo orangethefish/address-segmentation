@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 from address_segmentation import AddressMatcher
+from address_segmentation.approximate import candidate_groups
 from address_segmentation.io import load_dictionary
 from address_segmentation.model import MatcherConfig
 from address_segmentation.prepared import (
@@ -125,6 +126,11 @@ class PreparedTests(unittest.TestCase):
             index = PreparedApproximateIndex(store)
             groups = [index.length_buckets.get(length, ()) for length in range(5, 30)]
             self.assertGreater(sum(map(len, groups)), 0)
+            self.assertEqual(store._forms, {})
+            self.assertEqual(store._entries, {})
+            for query in ('nguyen thi minh kha', 'nguyen thi minh khaii'):
+                for length in range(len(query) - 2, len(query) + 3):
+                    candidate_groups(index, query, length, 2, ('street', 'ward', 'province'))
             self.assertEqual(store._forms, {})
             self.assertEqual(store._entries, {})
 

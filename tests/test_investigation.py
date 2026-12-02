@@ -140,6 +140,11 @@ class InvestigationRegressions(unittest.TestCase):
         self.assertEqual(m.identify('ABC BAN, Đường Lê Lợi')['street'], 'Lê Lợi')
         self.assertIsNone(m.identify('An Bình Cư, Bình An Nam')['street'])
 
+    def test_literal_street_alias_beats_marker_body_interpretation(self):
+        m = AddressMatcher(streets=['Đường Hòa Bình', 'Phố Hòa Bình'])
+        self.assertEqual(m.identify('Phố Hòa Bình')['street'], 'Phố Hòa Bình')
+        self.assertEqual(m.identify('Đường Hòa Bình')['street'], 'Đường Hòa Bình')
+
     def test_public_dataset_still_matches_all_expected_labels(self):
         from pathlib import Path
         from tools.evaluate_teacher_v2 import load_teacher_v2
@@ -176,6 +181,28 @@ class InvestigationRegressions(unittest.TestCase):
             ('ĐNguyen Trong Tma', 'street', 'Nguyễn Trọng Tâm'),
             ('Đường nguyen ngoc linh bca', 'street', 'Nguyễn Ngọc Linh Bắc'),
             ('Đường pho nguyen quoc tung noi dia', 'street', 'Phố Nguyễn Quốc Tùng Nối Dài'),
+            # Length-aware block shifts leave enough postings for joined spans.
+            ('ĐPho Nguyen Quang Hipe', 'street', 'Phố Nguyễn Quang Hiệp'),
+            ('ĐPho Nguyen Dinh Nguyen Dogn', 'street', 'Phố Nguyễn Đình Nguyên Đông'),
+            # Gram displacement bounds keep impossible forms out of the shortlist.
+            ('Đường nguyen tuh an', 'street', 'Nguyễn Thu An'),
+            ('ĐNguyen Hai Uv', 'street', 'Nguyễn Hải Vũ'),
+            ('Đường gnuyen hong tona', 'street', 'Nguyễn Hồng Toàn'),
+            ('Đường nguyen ngoc lihn bac', 'street', 'Nguyễn Ngọc Linh Bắc'),
+            # Character deficits leave fewer swap-sized damage regions.
+            ('Đường nguyen cnog dat', 'street', 'Nguyễn Công Đạt'),
+            ('ĐNguyen Hong Uv', 'street', 'Nguyễn Hồng Vũ'),
+            ('Đường nguyen huu linh abc', 'street', 'Nguyễn Hữu Linh Bắc'),
+            ('Đường nguyen uhng truong nam', 'street', 'Nguyễn Hùng Trường Nam'),
+            # Required indels let retrieval skip common partition blocks.
+            ('Đường pho nguyen hung huy anm', 'street', 'Phố Nguyễn Hùng Huy Nam'),
+            ('Đường pho nguyen ngoc dat abc', 'street', 'Phố Nguyễn Ngọc Đạt Bắc'),
+            ('ĐNguyen Hai Son Nma', 'street', 'Nguyễn Hải Sơn Nam'),
+            ('ĐPho Nguyen Duy Hoa Noi Dia', 'street', 'Phố Nguyễn Duy Hòa Nối Dài'),
+            # A larger share of the shared candidate budget resolves dense spans.
+            ('Đường nguyen vihn hoa', 'street', 'Nguyễn Vĩnh Hòa'),
+            ('Đường nguyen cong dta', 'street', 'Nguyễn Công Đạt'),
+            ('Đường nguyen hong taon', 'street', 'Nguyễn Hồng Toàn'),
         ]:
             with self.subTest(address=address):
                 result, trace = m.identify_with_trace(address)
@@ -183,9 +210,18 @@ class InvestigationRegressions(unittest.TestCase):
                 self.assertFalse(trace['budgets']['exhausted'])
                 for name, count in trace['budgets']['counts'].items():
                     self.assertLessEqual(count, trace['budgets']['limits'][name])
-        # The broad sweep found these incomplete prefixes at default scale budgets.
+        # These now recover at default budgets; incomplete prefixes must still
+        # abstain when an explicitly smaller posting budget truncates the search.
+        limited = AddressMatcher(**dictionaries, config=MatcherConfig(max_postings=100))
         for address in ['Đường pho nguyen hung huy anm', 'Đường pho nguyen ngoc dat abc']:
             with self.subTest(address=address):
-                result, trace = m.identify_with_trace(address)
+                result, trace = limited.identify_with_trace(address)
                 self.assertTrue(trace['budgets']['exhausted'])
                 self.assertIsNone(result['street'])
+        # The fuzzy shortlist can use most of the shared 64-candidate budget
+        # while leaving room for Telex/VNI and compact hypotheses.
+        for address in ['Đường nguyen huu ahu', 'Đường nguyen vinh hao']:
+            with self.subTest(address=address):
+                _, trace = m.identify_with_trace(address)
+                self.assertFalse(trace['budgets']['exhaustion_flags']['candidates_per_span'])
+                self.assertLessEqual(trace['budgets']['counts']['candidates_per_span'], 64)

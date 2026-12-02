@@ -7,7 +7,7 @@ import unittest
 
 from address_segmentation import AddressMatcher
 from address_segmentation.approximate import (
-    ApproximateIndex, CandidateSpan, partition_keys, passes_edit_bounds,
+    ApproximateIndex, CandidateSpan, candidate_groups, partition_keys, passes_edit_bounds,
     recover_fuzzy_candidates,
 )
 from address_segmentation.catalog import Catalog
@@ -58,9 +58,99 @@ class DenseRetrievalTests(unittest.TestCase):
                     if distance <= radius:
                         self.assertTrue(passes_edit_bounds(query, Counter(query), form, radius),
                                         (query, form.folded_text, radius))
+                        found = {candidate.form_id
+                                 for key in partition_keys(query, form.length, radius, 'street')
+                                 for candidate in index.partitions.get(key, ())}
+                        self.assertIn(form.form_id, found, (query, form.folded_text, radius))
+                        selected = {candidate.form_id
+                                    for group in candidate_groups(index, query, form.length, radius, ('street',))
+                                    for candidate in group}
+                        self.assertIn(form.form_id, selected, (query, form.folded_text, radius))
                         checked[radius] += 1
         self.assertGreater(checked[1], 500)
         self.assertGreater(checked[2], 4000)
+
+    def test_required_indels_allow_skipping_common_blocks(self):
+        query = 'abcdefghijklmno'
+        address = 'Đường ' + query + ', Hà Nội'
+        for delta in (-2, -1, 1, 2):
+            winner = query[:delta] if delta < 0 else query + 'uv'[:delta]
+            competitor = query[-delta:] if delta < 0 else query + 'xy'[:delta]
+            length = len(winner)
+            first_block = query[:length // 5]
+            decoys = [first_block + ''.join(chars) + 'z' * (length - len(first_block) - 4)
+                      for chars in product('wxyz', repeat=4)]
+            labels = decoys + [winner]
+            with self.subTest(delta=delta):
+                index = ApproximateIndex(Catalog(streets=labels))
+                old_visits = sum(len(index.partitions.get(key, ()))
+                                 for key in partition_keys(query, length, 2, 'street'))
+                self.assertGreater(old_visits, 256)
+                groups = candidate_groups(index, query, length, 2, ('street',))
+                self.assertLessEqual(sum(map(len, groups)), 4)
+                config = MatcherConfig(max_postings=10)
+                result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội'], config=config)\
+                    .identify_with_trace(address)
+                self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+                self.assertFalse(trace['budgets']['exhausted'])
+                self.assertLessEqual(trace['budgets']['counts']['postings'], 4)
+                self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'], config=config)
+                                 .identify_with_trace(address), (result, trace))
+                result, trace = AddressMatcher(streets=labels + [competitor], config=config)\
+                    .identify_with_trace('Đường ' + query)
+                self.assertIsNone(result['street'])
+                self.assertFalse(trace['budgets']['exhausted'])
+                for limited in (MatcherConfig(max_postings=1), MatcherConfig(max_verifications=1),
+                                MatcherConfig(max_candidates_per_span=1)):
+                    result, trace = AddressMatcher(streets=labels + [competitor], provinces=['Hà Nội'],
+                                                  config=limited).identify_with_trace(address)
+                    self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+                    self.assertTrue(trace['budgets']['exhausted'])
+                    for name, count in trace['budgets']['counts'].items():
+                        self.assertLessEqual(count, trace['budgets']['limits'][name])
+
+    def test_block_selection_preserves_each_field_and_empty_blocks(self):
+        labels = ['abcdefghijklmno', 'abcabcabc', 'ababa']
+        index = ApproximateIndex(Catalog(streets=labels, wards=labels, provinces=labels))
+        fields = ('street', 'ward', 'province')
+        for label in labels:
+            for query in one_edit(label):
+                for radius in (1, 2) if len(label) >= 9 else (1,):
+                    groups = candidate_groups(index, query, len(label), radius, fields)
+                    found = {form.form_id for group in groups for form in group}
+                    expected = {form.form_id for form in index._forms if form.length == len(label)
+                                and osa_distance_reference(query, form.folded_text) <= radius}
+                    self.assertTrue(expected <= found, (query, label, radius))
+                    self.assertLessEqual(sum(map(len, groups)), len(index.length_buckets[len(label)]))
+        self.assertEqual(candidate_groups(index, 'zzzzzz', 5, 1, fields), [])
+        self.assertEqual(candidate_groups(index, 'zzzzzzzz', 5, 1, fields), ())
+
+    def test_unaffordable_block_shifts_do_not_consume_posting_budget(self):
+        # Equal-length one-edit matches cannot shift an intact block: doing so
+        # requires both an insertion and a deletion. The old +/-radius lookup
+        # visited every decoy's first block ('bc' at query offset 1).
+        decoys = ['bc' + ''.join(chars) + 'zz' for chars in product('wxyz', repeat=4)]
+        winner = 'abcdefgi'
+        labels = decoys + [winner]
+        address = 'Đường abcdefgh, Hà Nội'
+        config = MatcherConfig(max_postings=10)
+        matcher = AddressMatcher(streets=labels, provinces=['Hà Nội'], config=config)
+        result, trace = matcher.identify_with_trace(address)
+        self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        self.assertLess(trace['budgets']['counts']['postings'], 10)
+        self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'], config=config)
+                         .identify_with_trace(address), (result, trace))
+        ambiguous = AddressMatcher(streets=labels + ['abcdefgk'], config=config)
+        result, trace = ambiguous.identify_with_trace('Đường abcdefgh')
+        self.assertIsNone(result['street'])
+        self.assertFalse(trace['budgets']['exhausted'])
+        limited = AddressMatcher(streets=labels, provinces=['Hà Nội'],
+                                 config=MatcherConfig(max_postings=1))
+        result, trace = limited.identify_with_trace(address)
+        self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+        self.assertTrue(trace['budgets']['exhausted'])
+        self.assertEqual(trace['budgets']['counts']['postings'], 1)
 
     def test_dense_impossible_neighbours_do_not_exhaust_the_shortlist(self):
         query = 'abcdefghijklmno'
@@ -100,6 +190,123 @@ class DenseRetrievalTests(unittest.TestCase):
             for name, count in trace['budgets']['counts'].items():
                 self.assertLessEqual(count, trace['budgets']['limits'][name])
 
+    def test_unaffordable_gram_shifts_do_not_fill_the_shortlist(self):
+        query = 'abcdefghijklmno'
+        decoys = []
+        # Rotating three characters with a minimum gap of two needs three
+        # edits. The old +/-2 gram search admitted 142 of these 242 names by
+        # treating unaffordable shifts as unchanged text. At equal lengths,
+        # an intact gram can shift only +/-1 within a two-edit budget.
+        for positions in combinations(range(len(query)), 3):
+            if min(positions[1] - positions[0], positions[2] - positions[1]) != 2:
+                continue
+            chars = [query[i] for i in positions]
+            for rotation in (chars[1:] + chars[:1], chars[-1:] + chars[:-1]):
+                label = list(query)
+                for position, char in zip(positions, rotation):
+                    label[position] = char
+                decoys.append(''.join(label))
+        self.assertEqual(len(decoys), 242)
+        index = ApproximateIndex(Catalog(streets=decoys))
+        for form in index._forms:
+            self.assertEqual(osa_distance_reference(query, form.folded_text), 3)
+            self.assertFalse(passes_edit_bounds(query, Counter(query), form, 2))
+
+        winner = 'abcdefghijklmnq'
+        labels = decoys + [winner]
+        address = 'Đường ' + query + ', Hà Nội'
+        result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội']).identify_with_trace(address)
+        self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        self.assertEqual(trace['budgets']['counts']['candidates_per_span'], 1)
+        self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'])
+                         .identify_with_trace(address), (result, trace))
+        ambiguous = AddressMatcher(streets=labels + ['abcdefghijklmnz'], provinces=['Hà Nội'])
+        result, trace = ambiguous.identify_with_trace(address)
+        self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        for config in (MatcherConfig(max_postings=1), MatcherConfig(max_verifications=1),
+                       MatcherConfig(max_candidates_per_span=1)):
+            # Two real competitors must still respect all hard limits.
+            limited = AddressMatcher(streets=labels + ['abcdefghijklmnz'],
+                                     provinces=['Hà Nội'], config=config)
+            result, trace = limited.identify_with_trace(address)
+            self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+            self.assertTrue(trace['budgets']['exhausted'])
+            for name, count in trace['budgets']['counts'].items():
+                self.assertLessEqual(count, trace['budgets']['limits'][name])
+
+    def test_character_deficits_limit_swap_footprints_in_dense_shortlists(self):
+        query = 'abcdefghijklmno'
+        decoys = []
+        # Two new letters require two character-changing edits. There is no
+        # budget left for the additional swap, even though its damaged region
+        # can overlap a substitution's. Keep a gap of two to exercise both
+        # gram and character footprints without relying on random fixtures.
+        for first, second in combinations(range(len(query)), 2):
+            for swap in range(len(query) - 1):
+                if min(abs(swap - first), abs(swap - second),
+                       abs(swap + 1 - first), abs(swap + 1 - second)) != 2:
+                    continue
+                chars = list(query)
+                chars[first], chars[second] = 'x', 'y'
+                chars[swap], chars[swap + 1] = chars[swap + 1], chars[swap]
+                decoys.append(''.join(chars))
+        self.assertEqual(len(decoys), 232)
+        index = ApproximateIndex(Catalog(streets=decoys))
+        self.assertTrue(all(osa_distance_reference(query, form.folded_text) == 3
+                            for form in index._forms))
+        # The old swap-sized allowances admitted 104; the tighter necessary
+        # bound admits 14, which full OSA verification must still reject.
+        self.assertEqual(sum(passes_edit_bounds(query, Counter(query), form, 2)
+                             for form in index._forms), 14)
+        winner = 'abcdefghijklmnq'
+        labels = decoys + [winner]
+        address = 'Đường ' + query + ', Hà Nội'
+        result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội']).identify_with_trace(address)
+        self.assertEqual(result, dict(street=winner, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        self.assertEqual(trace['budgets']['counts']['verifications'], 15)
+        self.assertEqual(AddressMatcher(streets=labels[::-1], provinces=['Hà Nội'])
+                         .identify_with_trace(address), (result, trace))
+        labels.append('abcdefghijklmnz')
+        result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội']).identify_with_trace(address)
+        self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+        self.assertFalse(trace['budgets']['exhausted'])
+        for config in (MatcherConfig(max_postings=1), MatcherConfig(max_verifications=1),
+                       MatcherConfig(max_candidates_per_span=1)):
+            result, trace = AddressMatcher(streets=labels, provinces=['Hà Nội'],
+                                          config=config).identify_with_trace(address)
+            self.assertEqual(result, dict(street=None, ward=None, province='Hà Nội'))
+            self.assertTrue(trace['budgets']['exhausted'])
+            for name, count in trace['budgets']['counts'].items():
+                self.assertLessEqual(count, trace['budgets']['limits'][name])
+
+    def test_count_aware_footprints_keep_every_two_edit_combination(self):
+        source = 'abcdefghijklmno'
+        # Balanced indels may preserve counts or resemble one substitution;
+        # neither may be mistaken for requiring an actual substitution.
+        queries = [
+            'bcdefghijklmnoa',  # deletion + insertion, unchanged counts
+            'bcdefghijklmnoz',  # deletion + insertion, changed counts
+            'bacdefghijlkmno',  # two swaps
+            'abzdefghijlkmno',  # substitution + swap
+            'abzdefghijklmny',  # two substitutions
+            'abzcdefghijlkmno',  # insertion + swap
+            'abzcdefghijklmny',  # insertion + substitution
+            'abdefghijlkmno',  # deletion + swap
+            'abdefghijklmny',  # deletion + substitution
+            'abzcdefghijklmnoy',  # two insertions
+            'abdefghijlmno',  # two deletions
+        ]
+        source_form = ApproximateIndex(Catalog(streets=[source]))._forms[0]
+        for query in queries:
+            with self.subTest(query=query):
+                self.assertEqual(osa_distance_reference(query, source), 2)
+                self.assertTrue(passes_edit_bounds(query, Counter(query), source_form, 2))
+                reverse_form = ApproximateIndex(Catalog(streets=[query]))._forms[0]
+                self.assertTrue(passes_edit_bounds(source, Counter(source), reverse_form, 2))
+
     def test_partitions_and_bounds_preserve_all_supported_edit_operations(self):
         labels = ['ababa', 'abcabc', 'abcdabc', 'abcabcab', 'abcabcabc',
                   'abcdefghij', 'abc def ghi', 'nguyen thi minh khai']
@@ -125,6 +332,10 @@ class DenseRetrievalTests(unittest.TestCase):
                          for key in partition_keys(query, len(text), radius, 'street')
                          for candidate in index.partitions.get(key, ())}
                 self.assertIn(form.form_id, found, (query, text, distance))
+                selected = {candidate.form_id
+                            for group in candidate_groups(index, query, len(text), radius, ('street',))
+                            for candidate in group}
+                self.assertIn(form.form_id, selected, (query, text, distance))
                 self.assertTrue(passes_edit_bounds(query, Counter(query), form, radius),
                                 (query, text, distance))
         self.assertGreater(checked[1], 100)
