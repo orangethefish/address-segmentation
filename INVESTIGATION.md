@@ -1,5 +1,9 @@
 # Codebase & Test-Coverage Investigation
 
+Sections are newest first. The original audit and its “Not Yet Implemented”
+recommendations at the end are historical; subsequent follow-ups completed many
+of those items. Use the newest remaining-priority list for current work.
+
 ## Exact canonical street-label precedence — 2026-12-02
 
 A shared street body exposed a label error: with both `Đường Hòa Bình` and
@@ -47,6 +51,12 @@ bounded. The standalone submission and notebook were rebuilt.
   have tied best scores (two probes also tie between `Thanh` and `Thành`). A
   larger posting budget would still leave these probes ambiguous under the
   current scoring policy.
+- The sole remaining candidate-limit probe (`Đường nguyen thanh taun bac`)
+  was also rerun with 128 and 256 candidate slots. It no longer exhausted the
+  budget, but two labels (`Nguyễn Thanh Tuấn Bắc` and `Nguyễn Thành Tuấn Bắc`)
+  tied at the best score, so selection still abstained. All five remaining
+  limit hits therefore reflect unresolved interpretations rather than hidden
+  recoveries in this sampled corpus.
 
 Reports are under `reports/recovery-sweep/candidate-budget/`. Remaining work is
 the **one candidate-limit hit**, **four posting-limit hits**, general embedded
