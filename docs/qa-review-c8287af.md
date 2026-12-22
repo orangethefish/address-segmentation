@@ -1,5 +1,17 @@
 # Báo Cáo Review Code, Đánh Giá Testcase Thực Tế & Chỉ Dẫn Sửa Lỗi (`main` @ `c8287af`)
 
+> **Cập nhật hoàn tất @ `b5d593a`**: Toàn bộ lỗi **Tầng 1 & Tầng 2** và các điểm nghẽn hiệu năng nêu trong tài liệu này đã được sửa hoàn chỉnh trên nhánh `main` (`b5d593a`), rebuild [`Group_01.py`](../Group_01/Group_01.py) / [`Group_01.ipynb`](../Group_01/Group_01.ipynb), và đồng bộ chi tiết tại [`code-flow-diagrams.md`](./code-flow-diagrams.md) và [`qa-testing-guide.md`](./qa-testing-guide.md).
+>
+> | Mốc commit | QA Corner Cases | Ảo giác phường ngoài từ điển | `probe_teacher_v2` (100%) | `scale_23.8k_exact` (avg/max) | `scale_23.8k_recovery` (avg/max) |
+> |---|---:|---:|---:|---:|---:|
+> | `0a73556` (Baseline cũ) | `24/103` | `80/200` | — | `47.21 / 148.70 ms` | `68.37 / 215.46 ms` |
+> | `c8287af` (Snapshot review) | `81/103` | `80/200` | `27/35` | `10.30 / 68.70 ms` | `47.07 / 134.99 ms` |
+> | **`b5d593a` (Hiện tại)** | **`97/103` (100% Tầng 1–2)** | **`0/200`** | **`30/35` (+ `10/10` boundaries)** | **`0.61 / 3.06 ms` (PASS)** | **`2.96 / 5.66 ms` (PASS)** |
+>
+> Kiểm tra cô lập `Group_01.ipynb` (`python3 -I -S` từ `/tmp` với Cell 7) đạt `600/600` (`10.0/10`), `avg = 0.30–0.31 ms`, `max = 0.85–2.07 ms`, **`0` sai lệch** so với `Group_01.py`.
+
+---
+
 Tài liệu này tổng hợp kết quả kiểm định lại toàn bộ bộ testcase trên nhánh `main` tại commit `c8287af` (gồm 2 đợt vá lỗi `f7bc876` và `c8287af`), đối chiếu trực tiếp với baseline `0a73556` trong [`qa-pre-release-discussion.md`](./qa-pre-release-discussion.md), kèm kết quả review code, phân tích tính hợp lý thực tế cho từng testcase còn fail, và lộ trình ưu tiên sửa lỗi (`P0 → P1 → P2 → Bỏ qua`) cho Dev.
 
 > **Tóm tắt điều hành (Executive Summary)**
