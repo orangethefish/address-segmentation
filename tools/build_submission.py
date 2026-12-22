@@ -41,6 +41,7 @@ API = '''    def __init__(
             wards=sanitize(list_ward),
             provinces=sanitize(list_province),
         )
+        gc.collect()
 
     def process(self, s: str):
         result = self._matcher.identify(s)
@@ -113,8 +114,24 @@ def binding(node):
     return None
 
 
+def merge_imports(plain_imports, from_imports):
+    lines = [
+        f"import {name} as {asname}" if asname else f"import {name}"
+        for name, asname in sorted(plain_imports, key=lambda item: (item[0], item[1] or ""))
+    ]
+    for (level, module), aliases in sorted(from_imports.items(), key=lambda item: (item[0][0], item[0][1] or "")):
+        prefix = "." * level + (module or "")
+        rendered = ", ".join(
+            f"{name} as {asname}" if asname else name
+            for name, asname in sorted(aliases, key=lambda item: (item[0], item[1] or ""))
+        )
+        lines.append(f"from {prefix} import {rendered}")
+    return "\n".join(lines) + "\n"
+
+
 def matching_source():
-    imports, modules, names = {}, {}, set()
+    plain_imports, from_imports = {("gc", None)}, {}
+    modules, names = {}, set()
     for module in MODULES:
         tree = ast.parse((PACKAGE / f"{module}.py").read_text(encoding="utf-8"))
         declarations = []
@@ -123,11 +140,16 @@ def matching_source():
                 continue
             if isinstance(node, ast.If) and isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING":
                 continue
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                if not isinstance(node, ast.ImportFrom) or not node.module.startswith("address_segmentation"):
-                    node.names = [alias for alias in node.names if alias.name != "TYPE_CHECKING"]
-                    if node.names:
-                        imports[ast.unparse(node)] = None
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    plain_imports.add((alias.name, alias.asname))
+                continue
+            if isinstance(node, ast.ImportFrom):
+                if not node.module or not node.module.startswith("address_segmentation"):
+                    aliases = [(alias.name, alias.asname) for alias in node.names if alias.name != "TYPE_CHECKING"]
+                    if aliases:
+                        key = (node.level, node.module)
+                        from_imports.setdefault(key, set()).update(aliases)
                 continue
             name = declaration_name(node)
             if name in DEVELOPMENT_ONLY:
@@ -159,7 +181,7 @@ def matching_source():
                 node.decorator_list.insert(0, ast.Name("staticmethod", ast.Load()))
             blocks.append(ast.unparse(ast.fix_missing_locations(node)))
         chunks.append(f"    # {module}.py\n" + indent("\n\n".join(blocks), "    "))
-    imports_source = "\n".join(imports) + "\n"
+    imports_source = merge_imports(plain_imports, from_imports)
     solution_source = "\n\n".join(chunks) + "\n"
     compile(imports_source + solution_source, "<teacher v2 source>", "exec")
     return imports_source, solution_source
