@@ -40,7 +40,7 @@ class CornerCase:
     case_id: str
     category: str
     severity: str  # P0, P1, P2
-    kind: str      # BUG, SUSPECT
+    kind: str      # BUG, SUSPECT, AMBIGUOUS
     dict_key: str
     address: str
     expected: dict[str, str]
@@ -392,11 +392,11 @@ def build_corner_cases() -> list[CornerCase]:
         "Xã Đàn", "Phường Bến Thành", "Hà Nội",
         "'Xã' in street 'Xã Đànn' triggers ward marker cut in extract_spans",
         "approximate.py:342-352")
-    add("MK13_joined_marker_abbrev_first_word", "Cat4_Markers_And_Embedded", "P1", "BUG", "public",
+    add("MK13_joined_marker_abbrev_first_word", "Cat4_Markers_And_Embedded", "P1", "AMBIGUOUS", "public",
         "76 Pham V Chanh, PC L, TPD N",
-        "Phạm Viết Chánh", "Cẩm Lệ", "Đà Nẵng",
-        "Joined marker + abbreviated first word ('PC L', 'TPD N') fails lookup",
-        "retrieve.py:570-595")
+        "Phạm Viết Chánh", "", "",
+        "Three wards and two provinces share these initials. Preserve the unique street only.",
+        "select.py:select_candidates")
 
     # --- Cat 5: Delimiters, Slashes, Hyphens, Comma-Less & Invisible Unicode ---
     add("DL01_unspaced_slash_sep", "Cat5_Delimiters_And_Unicode", "P1", "BUG", "public",
@@ -814,7 +814,7 @@ def evaluate_corner_cases(
 
     results: list[dict[str, Any]] = []
     timings: list[dict[str, Any]] = []
-    status_counts = {"BUG": 0, "SUSPECT_FAILED": 0, "PASS": 0}
+    status_counts = {"BUG": 0, "SUSPECT_FAILED": 0, "AMBIGUOUS_FAILED": 0, "PASS": 0}
 
     for case in cases:
         sol = solutions[case.dict_key]
@@ -827,7 +827,7 @@ def evaluate_corner_cases(
         elif case.kind == "BUG":
             status_counts["BUG"] += 1
         else:
-            status_counts["SUSPECT_FAILED"] += 1
+            status_counts[case.kind + "_FAILED"] += 1
 
         results.append({
             **asdict(case),

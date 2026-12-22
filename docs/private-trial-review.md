@@ -2,6 +2,52 @@
 
 Ngày 22/12/2026 · Nhánh `main` sau khi fetch · Đo thời gian trên CPython 3.12.3
 
+## Kiểm tra bổ sung sau mốc `f7bc876`
+
+Giữ nguyên ba danh sách public. Trên 35 nhóm cũ, **6.187 lượt gọi không có trường nào từ đúng thành sai**. Chín nhóm mới của [probe](../tools/probe_teacher_v2.py) có 1.807 lượt gọi ngoài public gốc. Bản mới khôi phục thêm 1.951 trường và khớp cả ba trường trên 1.807 lượt. Các nhóm dùng lại dòng nguồn, không đại diện cho phân bố private.
+
+| Biến thể | Số địa chỉ đúng trước | Sau |
+|---|---:|---:|
+| Chỉ thay dấu phẩy đầu bằng `/` | 13/200 | 200/200 |
+| Chỉ thay dấu phẩy cuối bằng `/` | 21/200 | 200/200 |
+| Tên phường đảo hai chữ, chỉ còn dấu phẩy trước phường | 0/200 | 200/200 |
+| Cùng lỗi gõ, chỉ còn dấu phẩy sau phường | 0/200 | 200/200 |
+| Viết liền từng tên và bỏ hai dấu phẩy | 0/200 | 200/200 |
+| `Số 74/59` dính tên đường | 0/199 | 199/199 |
+| `Số 4A Đường` trước tên không dấu, đã loại các tên trùng sau khi bỏ dấu | 1/187 | 187/187 |
+| Bỏ khoảng trắng giữa số ngõ, hẻm, kiệt hoặc ngách và tên đường gốc | 0/12 | 12/12 |
+| Ghép `Đường` với từng nhãn đường, hai trường còn lại để trống | 408/409 | 409/409 |
+
+**MK13** được phân loại `AMBIGUOUS`. QA vẫn kiểm tra đầu ra `Phạm Viết Chánh` và hai chuỗi rỗng. Đổi cách phân loại và kỳ vọng đã giải quyết mâu thuẫn giữa hai test. Dự đoán MK13 giữ nguyên. Hai lỗi liên từ SL06 và SL07 đã được sửa trong matcher.
+
+### Giới hạn và thời gian
+
+| Bộ đo trên `Solution.process` | Trung bình | Lớn nhất |
+|---|---:|---:|
+| Public, 5 lượt, CPython 3.12 | 0,83 ms | 6,02 ms |
+| Public, 5 lượt, CPython 3.14 | 0,30 ms | 0,81 ms |
+| Nhiễu dài tổng hợp của `benchmark_solution`, 5 lượt, CPython 3.12 | 3,69 ms | 12,63 ms |
+
+Mỗi lượt public đúng 600/600 trường. Trong 35 nhóm cũ trên CPython 3.12, trung bình cao nhất của một nhóm là 4,01 ms và lượt gọi chậm nhất là 21,82 ms. Trong chín nhóm mới hai số này là 1,40 ms và 2,14 ms. Số đo cục bộ phụ thuộc máy và tải, chưa đo trên máy chấm private.
+
+- [Suy luận ranh giới](../address_segmentation/approximate.py) xét tối đa 18 từ đầu vào và 15 từ sau số nhà, mỗi tên tối đa 8 từ. Khi đã có một dấu phân cách, giữ nguyên vị trí đó. Với tên viết liền, chỉ dùng tối đa 8 bản ghi cho mỗi khóa để đề xuất ranh giới, bỏ gợi ý nếu còn bản ghi thứ 9. Sau khi chia, tên vẫn qua xác minh và các hạn mức phục hồi cũ.
+- [Chuẩn hóa](../address_segmentation/normalize.py) rút gọn các đoạn lặp liên tiếp từ 12 lần, mỗi đoạn tối đa 64 ký tự có dấu phân cách cuối, trên đầu vào từ 512 ký tự. Khoảng trắng bù giữ vị trí gốc. Số bản sao giữ lại đủ cho cửa sổ tên dài nhất và kiểm tra vượt `top_k`.
+- Nếu vẫn còn hơn 160 từ, [matcher](../address_segmentation/matcher.py) giữ bước tra tên trên toàn chuỗi, bỏ dò tên viết tắt theo từng từ và phục hồi gần đúng. Trace đánh dấu `input_tokens`. Trên đầu vào quá dài, một tên chỉ có thể khôi phục nhờ các bước này có thể bị bỏ trống.
+
+### Chạy lại
+
+```sh
+mkdir -p reports/boundary-review
+git show f7bc876:Group_01/Group_01.py > reports/boundary-review/before.py
+python3.14 -m tools.build_submission --group Group_01
+python3.12 -m tools.probe_teacher_v2 --boundaries --solution reports/boundary-review/before.py --output reports/boundary-review/extra-before.json
+python3.12 -m tools.probe_teacher_v2 --boundaries --baseline reports/boundary-review/extra-before.json --output reports/boundary-review/extra-after.json
+python3.12 -m tools.benchmark_solution --solution Group_01/Group_01.py --output reports/boundary-review/public.json
+python3.12 -m tools.benchmark_solution --solution Group_01/Group_01.py --workload noisy --output reports/boundary-review/noisy.json
+```
+
+Bỏ `--boundaries` ở cả hai lệnh so sánh và dùng tên tệp khác để chạy 35 nhóm cũ. Các mục bên dưới ghi lại kết quả ở những mốc trước.
+
 ## Cập nhật quy tắc chấm ngày 22/12/2026
 
 **Giảng viên đã bỏ điều kiện đường, phường và tỉnh phải có quan hệ địa lý.** Theo thông báo mới do nhóm chuyển lại, ba trường của cùng một địa chỉ có thể thuộc ba nơi hoàn toàn khác nhau. Thay đổi này nhằm tránh việc sinh trước các biến thể của mọi địa chỉ có thật rồi tra cứu nguyên chuỗi. Thông báo thay thế phần trả lời về quan hệ địa lý trong [Quick start v2](../teacher-info/Quick%20start_v2.docx). Xem thêm [kế hoạch v2](teacher-v2-implementation-plan.md#1-objective-and-agreed-direction).

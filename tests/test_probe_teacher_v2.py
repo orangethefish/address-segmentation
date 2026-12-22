@@ -5,10 +5,32 @@ from pathlib import Path
 import unittest
 
 from tools.evaluate_teacher_v2 import load_teacher_v2, score_teacher_v2
-from tools.probe_teacher_v2 import build_groups, compare_groups, input_hash, telex, transpose
+from tools.probe_teacher_v2 import boundary_groups, build_groups, compare_groups, input_hash, telex, transpose
 
 
 class TeacherProbeTests(unittest.TestCase):
+    def test_boundary_scenarios_keep_the_source_labels(self):
+        root = Path(__file__).resolve().parents[1]
+        labels, cases, _ = load_teacher_v2(root / "teacher-info/v2_2_level_address")
+        original = deepcopy(cases)
+        groups = boundary_groups(cases, labels)
+        self.assertEqual(original, cases)
+        self.assertEqual(groups["public"], original)
+        for label, case in zip(labels["street"], groups["joined_street"], strict=True):
+            self.assertEqual(case.address, "Đường" + label)
+            self.assertEqual(case.expected, dict(street=label, ward="", province=""))
+        for name, group in groups.items():
+            self.assertEqual(len(group), len({c.id for c in group}))
+            if name != "joined_street":
+                for case in group:
+                    self.assertEqual(case.expected, original[int(case.id)-1].expected)
+        self.assertEqual(groups["slash_second"][0].address,
+                         "Đường Phạm Viết Chánh, Phường Cẩm Lệ/Thành phố Đà Nẵng")
+        self.assertEqual(groups["comma_before_ward"][0].address, "123 Phạm Viết Chánh, Cẩm ệL Đà Nẵng")
+        self.assertEqual(groups["attached_alley"][0].address,
+                         "Hẻm 50Quang Trung, Phường Ninh Kiều, Thành phố Cần Thơ")
+        self.assertNotIn("Nguyễn Du", [case.expected["street"] for case in groups["house_4A"]])
+
     def test_same_score_can_hide_a_regression(self):
         root = Path(__file__).resolve().parents[1]
         _, cases, source = load_teacher_v2(root / "teacher-info/v2_2_level_address")

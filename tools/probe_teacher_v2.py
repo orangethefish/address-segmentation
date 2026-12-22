@@ -1,7 +1,7 @@
 """Measure input recovery with the fixed public inventories."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 import hashlib
 import json
@@ -105,6 +105,40 @@ def build_groups(cases):
     return groups
 
 
+def boundary_groups(cases, inventories):
+    """Keep the original 35 scenarios comparable. Test combinations separately."""
+    groups = defaultdict(list)
+    groups["public"].extend(cases)
+    folded = Counter(map(fold_accents, inventories["street"]))
+    for case in cases:
+        s, w, p = (case.expected[k] for k in ("street", "ward", "province"))
+        a, b, c = case.address.split(", ")
+        variants = {
+            "slash_first": f"{a}/{b}, {c}",
+            "slash_second": f"{a}, {b}/{c}",
+            "compact_no_comma": "123 " + " ".join(x.replace(" ", "") for x in (s, w, p)),
+        }
+        typo = transpose(w)
+        if w != typo:
+            variants["comma_before_ward"] = f"123 {s}, {typo} {p}"
+            variants["comma_after_ward"] = f"123 {s} {typo}, {p}"
+        if re.fullmatch(r"(Ngõ|Ngách|Hẻm|Kiệt) [0-9/]+ " + re.escape(s), a):
+            variants["attached_alley"] = f"{a[:-len(s)-1]}{s}, {b}, {c}"
+        if s[0].isalpha():
+            variants["attached_after_so"] = f"Số 74/59{s}, {b}, {c}"
+        street = fold_accents(s)
+        if folded[street] == 1 and street != s.casefold():
+            variants["house_4A"] = f"Số 4A Đường {street}, {b}, {c}"
+        for name, text in variants.items():
+            groups[name].append(replace(case, address=text))
+    if cases:
+        for i, street in enumerate(inventories["street"], 1):
+            groups["joined_street"].append(replace(
+                cases[0], id=str(i), group_id=str(i), address="Đường" + street,
+                expected={"street": street, "ward": "", "province": ""}))
+    return groups
+
+
 def input_hash(group):
     rows = [(case.id, case.address, case.expected) for case in group]
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
@@ -130,12 +164,14 @@ def main():
     parser.add_argument("--solution", type=Path, default=Path("Group_01/Group_01.py"))
     parser.add_argument("--output", type=Path, default=Path("reports/private-review/probes.json"))
     parser.add_argument("--baseline", type=Path, help="Previous probe JSON for the same inputs")
+    parser.add_argument("--boundaries", action="store_true",
+                        help="Run the extra separator, joined name and house number scenarios")
     args = parser.parse_args()
     inventories, cases, metadata = load_teacher_v2("teacher-info/v2_2_level_address")
     solution = runpy.run_path(str(args.solution))["Solution"]
     results = {}
     print("scenario                  rows    street ward prov   correct    mean_ms max_ms")
-    groups = build_groups(cases)
+    groups = boundary_groups(cases, inventories) if args.boundaries else build_groups(cases)
     for name, group in groups.items():
         stats, _ = run_pass(solution, inventories, group)
         stats["input_sha256"] = input_hash(group)

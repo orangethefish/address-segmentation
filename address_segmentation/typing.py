@@ -15,7 +15,7 @@ from address_segmentation.catalog import Catalog
 
 from address_segmentation.approximate import CandidateSpan
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import Token, fold_accents, normalize_nfc
+from address_segmentation.normalize import Token, fold_accents, normalize_nfc, preserves_compact_accents
 from address_segmentation.retrieve import accepts_marker
 
 TONES = dict(zip('sfrxj', '\u0301\u0300\u0309\u0303\u0323'))
@@ -74,25 +74,6 @@ def compatible(hypothesis: Hypothesis, target: str) -> bool:
     return fold_accents(hypothesis.text) == fold_accents(target)
 
 
-def preserves_compact_accents(observed: str, target: str) -> bool:
-    """Keep explicit accents at their character positions when spaces change."""
-    def clusters(text: str) -> list[str]:
-        result = []
-        for char in unicodedata.normalize('NFD', text):
-            if unicodedata.combining(char) and result:
-                result[-1] += char
-            else:
-                result.append(char)
-        return result
-
-    left, right = clusters(observed), clusters(target)
-    return len(left) == len(right) and all(
-        fold_accents(a) == fold_accents(b) and set(a[1:]) <= set(b[1:])
-        and (a[0] != 'đ' or b[0] == 'đ')
-        for a, b in zip(left, right)
-    )
-
-
 # Raw keystrokes for structural words only. Label spelling is still verified
 # against the inventory, and a literal dictionary word wins over an alias.
 TYPED_MARKERS = {
@@ -101,6 +82,7 @@ TYPED_MARKERS = {
     "xax": "xã", "ngox": "ngõ", "ngachs": "ngách", "kieetj": "kiệt", "hemr": "hẻm",
     "phu7o7ng2": "phường", "d9u7o7ng2": "đường", "thanh2": "thành",
     "pho61": "phố", "tinh3": "tỉnh", "xa4": "xã",
+    "ngo4": "ngõ", "ngach1": "ngách", "kie6t5": "kiệt", "hem3": "hẻm",
 }
 
 

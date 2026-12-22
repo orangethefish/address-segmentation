@@ -35,7 +35,7 @@ from dataclasses import dataclass
 
 from address_segmentation.catalog import Catalog, CatalogEntry
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import HOUSE_NUMBER, Token
+from address_segmentation.normalize import HOUSE_NUMBER, Token, preserves_compact_accents
 from address_segmentation.verify import thresholded_osa_distance
 
 COMPONENT_SEPARATOR = re.compile(r"[,;\n]")
@@ -321,18 +321,29 @@ def adjacent_swaps(word):
             yield word[:i-1] + word[i] + word[i-1] + word[i+1:]
 
 
-def infer_components(address, tokens, index, catalog):
-    """Locate two missing separators only with a complete dictionary-backed split.
+def infer_components(address, tokens, index, catalog, compact=None):
+    """Locate missing separators only with a complete dictionary-backed split.
 
     Prefer exact anchors, then transpositions, then a matching context around
     one damaged word. Never use field order to break ties. The returned view
     replaces whitespace with commas so every path sees the same boundaries.
     """
-    if index is None or not 5 <= len(tokens) <= 18 or COMPONENT_SEPARATOR.search(address):
+    if not 3 <= len(tokens) <= 18 or (index is None and compact is None):
+        return address, {}
+    # Never consume a real boundary, even if a higher-scoring split would
+    # straddle it. With one fixed cut there are at most 14 other positions.
+    sep = COMPONENT_SEPARATOR.search(address)
+    if sep and COMPONENT_SEPARATOR.search(address, sep.end()):
         return address, {}
     first = name_start(tokens, 0, len(tokens))
     last = len(tokens)
-    if not 5 <= last - first <= 15:
+    if not 3 <= last - first <= 15:
+        return address, {}
+    fixed = bisect_left(tokens, sep.start(), key=lambda t: t.start) if sep else None
+    if fixed is not None and not first < fixed < last:
+        return address, {}
+    compact_only = last - first < 5 or index is None
+    if compact_only and compact is None:
         return address, {}
     folded = tuple(t.folded for t in tokens)
     if catalog.lookup_folded(folded) or catalog.lookup_body_folded(folded[first:]):
@@ -344,7 +355,15 @@ def infer_components(address, tokens, index, catalog):
             return cache[left, right]
         words = folded[left:right]
         ranks = {e.field: 4 for e in catalog.lookup_body_folded(words)}
-        if not ranks:
+        if not ranks and compact is not None and len(words) == 1:
+            # Use the index only to propose boundaries. Actual compact
+            # verification (including accents and budgets) runs as usual.
+            for pos, (entry, _) in enumerate(compact.get(words[0], ())):
+                if pos >= 8:
+                    ranks.clear()
+                    break
+                ranks[entry.field] = 3
+        if not ranks and not compact_only:
             if len(words) >= 2:
                 for key in boundary_keys(words, slop=1):
                     for field in index.boundaries.get(key, ()):
@@ -359,14 +378,18 @@ def infer_components(address, tokens, index, catalog):
         cache[left, right] = ranks
         return ranks
 
-    lengths = [size for size in catalog.token_lengths if 1 <= size <= 8]
+    lengths = {size for size in catalog.token_lengths if 1 <= size <= 8}
+    if compact is not None:
+        lengths.add(1)
     best, cuts, owners = -1, None, ()
     for size in lengths:
         middle = first + size
-        if middle >= last - 1 or not choices(first, middle):
+        if middle >= last - 1 or (fixed and middle > fixed) or not choices(first, middle):
             continue
         for tail in lengths:
             end = last - tail
+            if fixed and fixed not in (middle, end):
+                continue
             if end - middle not in lengths:
                 continue
             for a, left_score in choices(first, middle).items():
@@ -376,7 +399,11 @@ def infer_components(address, tokens, index, catalog):
                     for c, right_score in choices(end, last).items():
                         if c in (a, b):
                             continue
+                        if compact_only and 3 not in (left_score, mid_score, right_score):
+                            continue
                         score = left_score + mid_score + right_score
+                        if fixed and score < 9:
+                            continue  # Avoid guessing two damaged boundaries around a single known field.
                         if score > best:
                             best, cuts, owners = score, (middle, end), (a, b, c)
                         elif score == best:
@@ -389,13 +416,28 @@ def infer_components(address, tokens, index, catalog):
     # Protect a complete name spanning two proposed components. A fragment
     # like "An Bình" straddling "Chu Văn An" and "Bình Dương" is insufficient.
     for left, right in ((first, cuts[1]), (cuts[0], last)):
-        if catalog.lookup_exact(tuple(t.nfc for t in tokens[left:right])):
+        if fixed and left < fixed < right:
+            continue
+        if (catalog.lookup_exact(tuple(t.nfc for t in tokens[left:right]))
+                or (fixed and catalog.lookup_body_folded(folded[left:right]))):
             return address, {}
     for pos in cuts:
+        if pos == fixed:
+            continue
         cut = tokens[pos].start - 1
         if not address[cut].isspace():
             return address, {}
+        if fixed:
+            # Never split "Thành phố" away from its name. A marker-like
+            # ending of a complete name ("Bình Dương") can still be a cut.
+            left = first if pos < fixed else fixed
+            for field in ("street", "ward", "province"):
+                marker = find_preceding_marker(tokens, pos, field, address)
+                if marker and marker[0] == tokens[left].start:
+                    return address, {}
     for pos in cuts:
+        if pos == fixed:
+            continue
         cut = tokens[pos].start - 1
         address = address[:cut] + "," + address[cut+1:]
     return address, dict(zip((0, *cuts), owners))
@@ -778,6 +820,14 @@ def recover_fuzzy_candidates(
 
             # Acceptance checks
             if 0 < dist <= allowed_edits and (signature or max(target_len, span_len) - dist >= 4):
+                # A missing space is also an edit. Do not let that path
+                # override explicit accents rejected by compact verification.
+                if (span_folded.replace(" ", "") == form.folded_text.replace(" ", "")
+                        and any(t.nfc != t.folded for t in span.words)):
+                    target_words = (form.entry.nfc_tokens if form.form_type == "full"
+                                    else form.entry.body_nfc_tokens)
+                    if not preserves_compact_accents("".join(t.nfc for t in span.words), "".join(target_words)):
+                        continue
                 # A closer explicit split belongs to the marker-aware path.
                 # This also prevents a contradictory type from reappearing as
                 # an ordinary deletion of the marker in the literal path.
