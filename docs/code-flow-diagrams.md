@@ -21,7 +21,7 @@ flowchart LR
     ID --> NORM_RET["Đổi None -> '' cho 3 key: street, ward, province"]
 ```
 
-- **Phòng thủ khởi tạo (`INIT01–05`, [`tools/build_submission.py#L18-L48`](../tools/build_submission.py#L18-L48))**: Vì `Solution(...)` chạy **ngoài** `try...except` của Cell 7 trong notebook chấm bài, `Solution.__init__` lọc trước `list_province`, `list_ward`, `list_street` bằng `sanitize(items)` (bỏ qua phần tử không phải `str`, chuỗi rỗng/khoảng trắng, chuỗi không có token chữ-số, và khử trùng theo `unicodedata.normalize("NFC", item)` giữ nguyên phần tử đầu tiên), đồng thời vẫn giữ nguyên validation chặt của `Catalog`/`AddressMatcher`.
+- **Phòng thủ khởi tạo & Triệt tiêu GC spike (`INIT01–05`, [`tools/build_submission.py#L18-L62`](../tools/build_submission.py#L18-L62))**: Vì `Solution(...)` chạy **ngoài** `try...except` của Cell 7 trong notebook chấm bài, `Solution.__init__` lọc trước `list_province`, `list_ward`, `list_street` bằng `sanitize(items)` (bỏ qua phần tử không phải `str`, chuỗi rỗng/khoảng trắng, chuỗi không có token chữ-số, và khử trùng theo `unicodedata.normalize("NFC", item)` giữ nguyên phần tử đầu tiên), đồng thời gọi `gc.collect()` ở cuối `__init__` để dọn rác xây dựng chỉ mục, giúp `process()` không bị giật Gen-2 GC. Cell 4 được `merge_imports()` gộp trùng sạch sẽ (10 dòng import stdlib).
 
 ---
 

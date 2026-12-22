@@ -17,24 +17,26 @@ Tài liệu này mô tả toàn bộ **môi trường kiểm thử**, **kiểm t
 
 ### 1.1. Kiểm tra quy tắc `Group_01/Group_01.ipynb` (`Quick start_v2.docx` & `GettingStarted_v2.ipynb`) & Đối chiếu chạy trực tiếp `.ipynb` vs QA (`.py`)
 
-- **Kiểm tra tuân thủ quy tắc nộp bài trên `Group_01/Group_01.ipynb` (`b5d593a`)**:
+- **Kiểm tra tuân thủ quy tắc nộp bài trên `Group_01/Group_01.ipynb` (`b7cddfc`)**:
   - Đúng **7 code cells**; toàn bộ `outputs` và `execution_count` đều đã được xóa (`None` / `[]`).
-  - Cell 1 đặt `TEAM_NAME = 'Group_01'`; Cell 2–3 không dùng `drive.mount` hay `!pip`/`!gdown`; Cell 4 chỉ import thư viện chuẩn Python; Cell 5 chứa **duy nhất `class Solution`** ở top-level (`__init__` chuẩn bị chỉ mục, `process` xử lý từng chuỗi); Cell 6–7 giống hệt nguyên bản `GettingStarted_v2.ipynb`.
-- **Chạy cô lập Cell 1–5 + vòng chấm Cell 7 của `Group_01.ipynb` (`python3 -I -S` từ `/tmp` trên `public.json`)**:
-  - Khởi tạo từ điển (`ISOLATED_INIT_MS`): **`21.230 ms`**
-  - Pass 1: **`600/600` (`10.0/10`)**, `avg = 0.3110 ms`, `max = 1.4206 ms`
-  - Pass 2: **`600/600` (`10.0/10`)**, `avg = 0.3033 ms`, `max = 2.0659 ms`
-  - Pass 3: **`600/600` (`10.0/10`)**, `avg = 0.3019 ms`, `max = 0.8489 ms`
-- **Đối chiếu trực tiếp `Group_01/Group_01.ipynb` vs QA `Group_01/Group_01.py` (`reports/qa-release-final/qa_report.json`) trên toàn bộ 6 workload**: **`0` sai lệch đầu ra (`mismatches = 0`)**:
+  - Cell 1 đặt `TEAM_NAME = 'Group_01'`; Cell 2–3 không dùng `drive.mount` hay `!pip`/`!gdown`; Cell 4 gồm **10 dòng import stdlib đã khử trùng** (`gc`, `math`, `re`, `unicodedata`, `bisect`, `collections`, `collections.abc`, `dataclasses`, `itertools`, `typing`); Cell 5 chứa **duy nhất `class Solution`** ở top-level (`__init__` chuẩn bị chỉ mục và gọi `gc.collect()`, `process` xử lý từng chuỗi); Cell 6–7 giống hệt nguyên bản `GettingStarted_v2.ipynb`.
+  - Toàn bộ công cụ kiểm định (`qa_release_checker.py`, `probe_teacher_v2.py`, `benchmark_solution.py`, `test_qa_corner_cases.py`) đều nạp trực tiếp `Solution` từ `Group_01/Group_01.ipynb` qua `load_solution_class()` làm mặc định.
+- **Chạy mô phỏng Colab Cell 7 cô lập trong `/tmp` (`public.json`, 3 lượt)**:
+  - `init_ms`: `22.4 – 24.9 ms`
+  - Pass 1 / 2 / 3: **`600/600` (`10.0/10`)**, `avg = 0.296 – 0.316 ms`, `max = 0.776 – 1.444 ms`, `0` exceptions (Cell 7 rounded `avg_time_sec = 0.0003`, `max_time_sec = 0.0008 – 0.0014`).
+- **Kết quả chạy trực tiếp `Group_01/Group_01.ipynb` trên toàn bộ 6 workload QA (`reports/qa-release-ipynb/qa_report.json`) & 3 workload `benchmark_solution.py`** (tất cả đều **PASS `Avg <= 10.0 ms` & `Max <= 100.0 ms`**, **0 GC spikes**):
 
-| Workload | `Group_01.ipynb` Mean / Max (ms) | QA `Group_01.py` Mean / Max (ms) | Sai lệch kết quả |
-|---|---:|---:|---:|
-| `public` (`n=600`) | `0.3227` / `1.5964` | `0.4062` / `2.8763` | `0` |
-| `qa_corner_cases` (`n=103`) | `0.7165` / `27.7873` | `0.4142` / `1.4751` | `0` |
-| `public_perturbed` (`n=2,200`) | `0.4566` / `5.9107` | `0.5234` / `4.2118` | `0` |
-| `noisy_long` (`n=16`) | `1.6535` / `6.3840` | `1.7379` / `6.7387` | `0` |
-| `scale_23.8k_exact` (`n=200`) | `0.5952` / `1.9703` | `0.6080` / `3.0632` | `0` |
-| `scale_23.8k_recovery` (`n=60`) | `2.7950` / `5.3787` | `2.9573` / `5.6639` | `0` |
+| Workload (`Group_01.ipynb`) | Mean (ms) | p95 (ms) | Max (ms) | Ngưỡng (`Avg<=10 / Max<=100`) |
+|---|---:|---:|---:|:---:|
+| QA `public` (`n=600`) | `0.306` | `0.546` | `1.544` | **PASS / PASS** |
+| QA `qa_corner_cases` (`n=103`) | `0.414` | `0.640` | `1.696` | **PASS / PASS** |
+| QA `public_perturbed` (`n=2,200`) | `0.413` | `0.739` | `1.468` | **PASS / PASS** |
+| QA `noisy_long` (`n=16`) | `1.718` | `6.496` | `6.496` | **PASS / PASS** |
+| QA `scale_23.8k_exact` (`n=200`) | `0.631` | `1.689` | `2.578` | **PASS / PASS** |
+| QA `scale_23.8k_recovery` (`n=60`) | `2.992` | `5.074` | `5.443` | **PASS / PASS** |
+| Bench `public` (5 passes) | `0.300` | `0.549` | `1.529` | **PASS / PASS** |
+| Bench `scale` (5 passes) | `0.602` | `1.579` | `4.225` | **PASS / PASS** |
+| Bench `noisy` (5 passes) | `1.688` | `6.052` | `9.812` | **PASS / PASS** |
 
 ### Lệnh chạy 4 lớp kiểm thử chuẩn
 ```bash
@@ -264,15 +266,15 @@ flowchart LR
 |---|---|---|---|
 | `clean_public` | Giữ nguyên 200 địa chỉ chuẩn trong `public.json`. | **600/600** (10.00) | Đường cơ sở chuẩn (baseline). |
 | `missing_street_removed` | Chỉ giữ `Phường <ward>, Tỉnh <province>`. | **600/600** (10.00) | Khi khuyết hoàn toàn đường thì `street` phải là `""`. |
-| `missing_ward_removed` | Xóa thành phần chứa `ward` khỏi chuỗi gốc. | **591/600** (9.85) | `Hẻm 50 Quang Trung` & `Kiệt 19 Điện Biên Phủ` đã PASS *(9 miss còn lại gồm 5 ca lỗi đo của script QA xóa nhầm tỉnh `Lào Cai` & một số đường không số nhà đầu câu)*. |
+| `missing_ward_removed` | Xóa thành phần chứa `ward` khỏi chuỗi gốc. | **596/600** (9.93) | `Hẻm 50 Quang Trung` & `Kiệt 19 Điện Biên Phủ` đã PASS; đã sửa `drop_component` chỉ xóa đúng thành phần phường (không xóa nhầm tỉnh `Lào Cai`). |
 | `missing_ward_unlisted_replaced` | Thay phường thật bằng 5 phường ngoài từ điển (`Tân Định`, `Bến Thành`, `Đa Kao`, `Hàng Đào`, `Tràng Tiền`). | **596/600** (9.93) | **Ảo giác giảm từ `80 → 0`** nhờ bộ lọc dấu NFC Stage D. |
 | `missing_province_removed` | Chỉ giữ `Đường <street>, Phường <ward>`. | **600/600** (10.00) | Khi khuyết tỉnh không được bịa nhãn tỉnh. |
 | `alley_12A_plus_street_typo` | Đổi thành `Ngõ 12A <street_typo>, Phường <ward>, Tỉnh <province>`. | **567/600** (9.45) | Kiểm tra `name_start` bỏ `Ngõ 12A` + khôi phục typo (`32` ca sót là đường siêu ngắn/số như `B5z`, `Số z`, `Hải Âu z`). |
 | `hyphen_delim_and_slash_sep` | Thay `, ` xen kẽ bằng ` - ` hoặc `/`. | **600/600** (10.00) | Kiểm tra `address_view` xử lý dấu phân cách `-` và `/`. |
 | `parenthetical_delivery_note` | Nối thêm `(gần đường Quang Trung)` vào cuối câu. | **600/600** (10.00) | Kiểm tra `DELIVERY_NOTE` cắt sạch nhiễu giao hàng. |
 | `legacy_3tier_district_inserted` | Chèn Quận/Huyện cũ (`Quận Hoàn Kiếm`, `Huyện An Phú`...) vào giữa phường và tỉnh. | **600/600** (10.00) | Kiểm tra `conflicts_with_marker` chặn địa danh cấp huyện cũ. |
-| `telex_terminal_all` | Chuyển toàn bộ từ sang Telex đặt dấu cuối âm tiết. | **564/600** (9.40) | Cải thiện +20 trường *(35 miss còn lại là do nhiễu của script QA gắn dấu ra sau dấu phẩy như `Linh,x`)*. |
-| `telex_midword_all` | Chuyển toàn bộ từ sang Telex đặt dấu trước phụ âm cuối. | **525/600** (8.75) | **Tăng mạnh `123 → 525/600` (`+402`)** nhờ `TELEX_INNER_TONE` trong `decode_token`. |
+| `telex_terminal_all` | Chuyển toàn bộ từ sang Telex đặt dấu cuối âm tiết. | **588/600** (9.80) | Đã sửa `telex_word` giữ dấu câu cuối sau dấu thanh (`Linhx,`), tăng từ `564 → 588/600`. |
+| `telex_midword_all` | Chuyển toàn bộ từ sang Telex đặt dấu trước phụ âm cuối. | **521/600** (8.68) | Cải thiện mạnh từ `123 → 521/600` nhờ `TELEX_INNER_TONE` trong `decode_token`. |
 
 ### 5.2. 35 Kịch Bản Chuẩn & 10 Kịch Bản `--boundaries` trong [`probe_teacher_v2.py`](../tools/probe_teacher_v2.py)
 Công cụ `probe_teacher_v2.py` sinh biến thể trực tiếp từ `public.json` + `public_list_*`, lưu `input_sha256` để so hồi quy qua `--baseline`:
@@ -283,14 +285,14 @@ Công cụ `probe_teacher_v2.py` sinh biến thể trực tiếp từ `public.js
 
 ## 6. Chi Tiết Gate 4: 6 Runtime Workloads, Profiling Top-15 & Cách Đọc Biểu Đồ
 
-| Workload | Số mẫu (`n`) | Từ điển | Mean (`b5d593a`) | Max (`b5d593a`) | Ngưỡng (`Avg<=10 / Max<=100`) |
+| Workload | Số mẫu (`n`) | Từ điển | Mean (`b7cddfc`, `.ipynb`) | Max (`b7cddfc`, `.ipynb`) | Ngưỡng (`Avg<=10 / Max<=100`) |
 |---|---:|---|---:|---:|:---:|
-| `public` | 600 | `public` | **`0.406 ms`** | **`2.876 ms`** | **PASS / PASS** |
-| `qa_corner_cases` | 103 | 20 dict trong QA | **`0.414 ms`** | **`1.475 ms`** | **PASS / PASS** |
-| `public_perturbed` | 2,200 | `public` | **`0.523 ms`** | **`4.212 ms`** | **PASS / PASS** |
-| `noisy_long` (tới 41k chars) | 16 | `noisy` | **`1.738 ms`** | **`6.739 ms`** | **PASS / PASS** |
-| `scale_23.8k_exact` | 200 | `scale_23.8k` | **`0.608 ms`** | **`3.063 ms`** | **PASS / PASS** *(giảm từ 10.30/68.70 ms)* |
-| `scale_23.8k_recovery` | 60 | `scale_23.8k` | **`2.957 ms`** | **`5.664 ms`** | **PASS / PASS** *(giảm từ 47.07/134.99 ms)* |
+| `public` | 600 | `public` | **`0.306 ms`** | **`1.544 ms`** | **PASS / PASS** |
+| `qa_corner_cases` | 103 | 20 dict trong QA | **`0.414 ms`** | **`1.696 ms`** | **PASS / PASS** |
+| `public_perturbed` | 2,200 | `public` | **`0.413 ms`** | **`1.468 ms`** | **PASS / PASS** |
+| `noisy_long` (tới 41k chars) | 16 | `noisy` | **`1.718 ms`** | **`6.496 ms`** | **PASS / PASS** |
+| `scale_23.8k_exact` | 200 | `scale_23.8k` | **`0.631 ms`** | **`2.578 ms`** | **PASS / PASS** *(giảm từ 10.30/68.70 ms)* |
+| `scale_23.8k_recovery` | 60 | `scale_23.8k` | **`2.992 ms`** | **`5.443 ms`** | **PASS / PASS** *(giảm từ 47.07/134.99 ms)* |
 
 - **Cách gắn nhãn Top-15 Bottleneck (`profile_slowest_cases`)**: Chạy lại `identify_with_trace()` cho 15 ca chậm nhất và phân loại theo `len >= 2000`, `postings >= 500 or verifications >= 100`, `retrieved >= 12`, hoặc overhead tổng hợp.
 - **Cách đọc 2 biểu đồ**: `runtime_histogram.png` vẽ phân bố log-scale kèm vạch đứt `10 ms` (Avg Limit) và `100 ms` (Max Limit) — tất cả 6/6 khung hình ở `b5d593a` đều có tiêu đề xanh (`PASS`); `slowest_cases.png` xếp hạng 15 ca chậm nhất (toàn bộ đều dưới `6.74 ms`).

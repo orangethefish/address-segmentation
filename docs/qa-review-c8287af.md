@@ -1,14 +1,14 @@
 # Báo Cáo Review Code, Đánh Giá Testcase Thực Tế & Chỉ Dẫn Sửa Lỗi (`main` @ `c8287af`)
 
-> **Cập nhật hoàn tất @ `b5d593a`**: Toàn bộ lỗi **Tầng 1 & Tầng 2** và các điểm nghẽn hiệu năng nêu trong tài liệu này đã được sửa hoàn chỉnh trên nhánh `main` (`b5d593a`), rebuild [`Group_01.py`](../Group_01/Group_01.py) / [`Group_01.ipynb`](../Group_01/Group_01.ipynb), và đồng bộ chi tiết tại [`code-flow-diagrams.md`](./code-flow-diagrams.md) và [`qa-testing-guide.md`](./qa-testing-guide.md).
+> **Cập nhật hoàn tất @ `b7cddfc` (`Group_01.ipynb` trực tiếp)**: Toàn bộ lỗi **Tầng 1 & Tầng 2** và các điểm nghẽn hiệu năng nêu trong tài liệu này đã được sửa hoàn chỉnh trên nhánh `main` (`b7cddfc`), rebuild [`Group_01.py`](../Group_01/Group_01.py) / [`Group_01.ipynb`](../Group_01/Group_01.ipynb) (thêm `gc.collect()` cuối `Solution.__init__` & gộp import Cell 4), và đồng bộ chi tiết tại [`code-flow-diagrams.md`](./code-flow-diagrams.md) và [`qa-testing-guide.md`](./qa-testing-guide.md).
 >
 > | Mốc commit | QA Corner Cases | Ảo giác phường ngoài từ điển | `probe_teacher_v2` (100%) | `scale_23.8k_exact` (avg/max) | `scale_23.8k_recovery` (avg/max) |
 > |---|---:|---:|---:|---:|---:|
 > | `0a73556` (Baseline cũ) | `24/103` | `80/200` | — | `47.21 / 148.70 ms` | `68.37 / 215.46 ms` |
 > | `c8287af` (Snapshot review) | `81/103` | `80/200` | `27/35` | `10.30 / 68.70 ms` | `47.07 / 134.99 ms` |
-> | **`b5d593a` (Hiện tại)** | **`97/103` (100% Tầng 1–2)** | **`0/200`** | **`30/35` (+ `10/10` boundaries)** | **`0.61 / 3.06 ms` (PASS)** | **`2.96 / 5.66 ms` (PASS)** |
+> | **`b7cddfc` (`.ipynb` hiện tại)** | **`97/103` (100% Tầng 1–2)** | **`0/200`** | **`30/35` (+ `10/10` boundaries)** | **`0.63 / 2.58 ms` (PASS)** | **`2.99 / 5.44 ms` (PASS)** |
 >
-> Kiểm tra cô lập `Group_01.ipynb` (`python3 -I -S` từ `/tmp` với Cell 7) đạt `600/600` (`10.0/10`), `avg = 0.30–0.31 ms`, `max = 0.85–2.07 ms`, **`0` sai lệch** so với `Group_01.py`.
+> Chạy trực tiếp `Group_01.ipynb` qua `qa_release_checker` (`6/6` workloads, max tổng thể **`6.496 ms`**), `benchmark_solution` (`public 0.30/1.53 ms`, `scale 0.60/4.23 ms`, `noisy 1.69/9.81 ms`), và mô phỏng Cell 7 cô lập (`/tmp`, 3 lượt: `600/600`, `avg = 0.296–0.316 ms`, `max = 0.776–1.444 ms`) đều đạt 100% yêu cầu, **`0` GC spike**.
 
 ---
 
