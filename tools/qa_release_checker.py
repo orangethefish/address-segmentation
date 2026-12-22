@@ -791,7 +791,7 @@ def run_contract_checks(
         "addrs": ["Đường Phạm Viết Chánh, Phường Cẩm Lệ, Thành phố Đà Nẵng", "74/59 B ÂuCơ, Phường Hồng Hà, Thành phố Hà Nội", ""],
     })
     proc = subprocess.run(
-        [sys.executable, "-I", "-S", "-c", parity_driver, str(GROUP_PY), str(nb_path)],
+        [sys.executable, "-I", "-S", "-c", parity_driver, str(GROUP_PY.resolve()), str(nb_path.resolve())],
         cwd="/tmp", input=payload, text=True, capture_output=True, check=False,
     )
     rec("NB02_isolated_py_ipynb_parity", "P0", "PASS" if proc.returncode == 0 else "BUG",
