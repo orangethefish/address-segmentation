@@ -201,6 +201,9 @@ class PreparedCatalog:
     def lookup_body_initials(self, text):
         return self._lookup("body_initials", text)
 
+    def lookup_unpadded_code(self, words):
+        return self._lookup("unpadded_codes", words)
+
     def window_lengths(self, key):
         return self.store.get("windows", key, ())
 
@@ -224,6 +227,8 @@ class PreparedApproximateIndex:
         self.gram_frequency = PreparedMap(store, "frequency")
         self.postings = PreparedMap(store, "postings", self._forms)
         self.length_buckets = PreparedMap(store, "lengths", self._forms)
+        self.guarded = PreparedMap(store, "guarded", self._forms)
+        self.boundaries = PreparedMap(store, "boundaries")
         self.partitions = PreparedMap(store, "partitions", self._forms)
         self.max_length = store.metadata.get("fuzzy_max_length", float("inf"))
 

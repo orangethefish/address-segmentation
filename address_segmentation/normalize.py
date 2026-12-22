@@ -39,12 +39,38 @@ def fold_accents(text: str) -> str:
     nfd = unicodedata.normalize("NFD", cf)
     # Step 4: Filter out all combining diacritical marks (Unicode general category Mn)
     if len(nfd) >= 256:
-        marks = dict.fromkeys(ord(c) for c in set(nfd) if unicodedata.category(c) == "Mn")
-        stripped = nfd.translate(marks) if marks else nfd
+        marks = {c for c in set(nfd) if unicodedata.category(c) == "Mn"}
+        # A few vectorized replacements avoid a dictionary lookup for every
+        # code point in a long string. Bound the number of passes.
+        if len(marks) <= 8:
+            stripped = nfd
+            for mark in marks:
+                stripped = stripped.replace(mark, "")
+        else:
+            stripped = nfd.translate(dict.fromkeys(map(ord, marks)))
     else:
         stripped = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
     # Step 5: Return precomposed NFC form of the accent-stripped string
     return unicodedata.normalize("NFC", stripped)
+
+
+def preserves_compact_accents(observed: str, target: str) -> bool:
+    """Keep explicit accents at their character positions when spaces change."""
+    def clusters(text: str) -> list[str]:
+        result = []
+        for char in unicodedata.normalize('NFD', text):
+            if unicodedata.combining(char) and result:
+                result[-1] += char
+            else:
+                result.append(char)
+        return result
+
+    left, right = clusters(observed), clusters(target)
+    return len(left) == len(right) and all(
+        fold_accents(a) == fold_accents(b) and set(a[1:]) <= set(b[1:])
+        and (a[0] != 'đ' or b[0] == 'đ')
+        for a, b in zip(left, right)
+    )
 
 
 def normalize_nfc(text: str) -> str:
@@ -125,3 +151,108 @@ def tokenize_label(
         nfc_words.append(forms[0])
         folded_words.append(forms[1])
     return tuple(nfc_words), tuple(folded_words)
+
+
+HOUSE_NUMBER = re.compile(r"[0-9]+[a-z]?(?:/[0-9]+[a-z]?)*")
+ATTACHED_NUMBER = re.compile(r"[0-9]+(?:/[0-9]+)*(?=[^\W\d_][^\W_])")
+ATTACHED_LOT = re.compile(r"[a-zA-Z][0-9]+(?=[^\W\d_][^\W_])")
+# Only replace punctuation in the matching view. Keep every source offset intact.
+FIELD_SLASH = re.compile(r"(?<!\d)/|/(?!\d)")
+FIELD_DASH = re.compile(r"(?<=\s)[–—-](?=\s)(?!\s*\d)")
+DOTTED_CITY = re.compile(r"\b[tT]\.[pP]\.")
+HOUSE_PREFIXES = frozenset(("so", "ngo", "ngach", "hem", "kiet"))
+
+
+DELIVERY_NOTE = re.compile(r"\(\s*(?:gần|gửi từ|đối diện|cạnh)\s+[^()]*\)\s*$", re.IGNORECASE)
+REPEATED_BLOCK = re.compile(r"(?<![^\s,;])([^\s,;][^\n]{0,62}?[\s,;])\1{11,}")
+
+
+def bound_repetitions(address, keep):
+    """Bound work on pasted runs of identical, delimiter-terminated text.
+
+    Keep enough copies to expose every dictionary window and top-K overflow.
+    Blank the middle in place so offsets and both outer contexts survive.
+    """
+    def shorten(match):
+        unit = match[1]
+        removed = len(match[0]) - keep * len(unit)
+        if removed <= 0:
+            return match[0]
+        return unit * (keep - 1) + " " * removed + unit
+
+    return REPEATED_BLOCK.sub(shorten, address)
+
+
+def split_house_prefix(address, tokens, catalog):
+    # Only split a leading number or a number immediately after a house
+    # prefix. Leave dictionary codes and single-letter house suffixes intact.
+    for i in range(min(3, len(tokens))):
+        first = tokens[i]
+        lot = i > 0 and tokens[i-1].folded == "lo"
+        if not lot and not first.text[0].isdigit():
+            continue
+        if (i and not lot and tokens[i-1].folded not in HOUSE_PREFIXES
+                and not (i == 2 and tokens[0].folded == "so" and tokens[1].folded == "nha")):
+            continue
+        hit = (ATTACHED_LOT if lot else ATTACHED_NUMBER).match(first.text)
+        if not hit or catalog.window_lengths(first.folded):
+            continue
+        suffix = first.text[hit.end():]
+        folded_suffix = fold_accents(suffix)
+        if (not catalog.window_lengths(folded_suffix) and suffix[0].isascii()
+                and suffix[0].isalpha() and suffix[1].isupper()
+                and (catalog.window_lengths(folded_suffix[1:]) or folded_suffix[1:] in ("duong", "pho"))):
+            suffix, folded_suffix = suffix[1:], folded_suffix[1:]
+        if not folded_suffix.isalpha() and not catalog.window_lengths(folded_suffix):
+            continue
+        cut = first.end - len(suffix)
+        number = address[first.start:cut]
+        tokens[i:i+1] = [
+            Token(number, number.casefold(), number.casefold(), first.start, cut),
+            Token(suffix, normalize_nfc(suffix).casefold(), folded_suffix, cut, first.end),
+        ]
+        break
+
+
+def address_view(address: str, catalog):
+    """Separate components without changing label tokenization or source positions."""
+    if "(" in address and address.count(",") >= 2:
+        address = DELIVERY_NOTE.sub("", address)
+    if "|" in address:
+        address = address.replace("|", ",")
+    if "." in address:
+        address = DOTTED_CITY.sub("TP. ", address)
+    # Keep literal labels that contain punctuation, e.g. Bà Rịa - Vũng Tàu.
+    cuts = {m.start() for m in FIELD_DASH.finditer(address)}
+    if "/" in address:
+        cuts.update(m.start() for m in FIELD_SLASH.finditer(address))
+    tokens = tokenize(address)
+    split_house_prefix(address, tokens, catalog)
+    if cuts:
+        for i, token in enumerate(tokens):
+            if "/" in token.folded:
+                # "12A/5" is a house number. Keep "Le/Loi" available to
+                # the ordinary one-edit path if it spells a catalog name.
+                at_end = i+1 == len(tokens) or any(c in address[token.end:tokens[i+1].start] for c in ",;\n")
+                if HOUSE_NUMBER.fullmatch(token.folded) or (
+                        at_end and token.folded.count("/") == 1
+                        and catalog.lookup_body_folded(tuple(token.folded.split("/")))):
+                    cuts.difference_update(range(token.start, token.end))
+            # Check the body of a joined street marker before treating a
+            # dash in its literal name as a field boundary.
+            starts = [token.folded]
+            if token.folded.startswith("duong"):
+                starts.append(token.folded[5:])
+            for word in starts:
+                for size in catalog.window_lengths(word):
+                    if i + size > len(tokens):
+                        continue
+                    window = tokens[i:i+size]
+                    entries = catalog.lookup_body_folded((word, *(t.folded for t in window[1:])))
+                    if any(any(mark in e.canonical_label for mark in "/-–—") for e in entries):
+                        cuts.difference_update(range(token.start, window[-1].end))
+        if cuts:
+            address = "".join("," if pos in cuts else c for pos, c in enumerate(address))
+            tokens = tokenize(address)
+            split_house_prefix(address, tokens, catalog)
+    return address, tokens

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import Token, fold_accents, is_combining_mark, normalize_nfc
+from address_segmentation.normalize import HOUSE_NUMBER, Token, fold_accents, is_combining_mark, normalize_nfc
 
 if TYPE_CHECKING:
     from address_segmentation.catalog import Catalog, CatalogEntry
@@ -30,17 +30,21 @@ FULL_FOLDED_SCORE: float = 70.0
 BODY_FOLDED_WITH_MARKER_SCORE: float = 65.0
 BARE_FOLDED_SCORE: float = 50.0
 
+# Above this many tokens, keep scanning for literal names throughout the
+# address but skip abbreviation buckets and approximate recovery.
+MAX_RECOVERY_TOKENS = 160
+
 MARKER_KINDS = {
-    "phuong": "phuong", "p": "phuong", "xa": "xa", "x": "xa",
+    "phuong": "phuong", "phg": "phuong", "p": "phuong", "xa": "xa", "x": "xa",
     "thi": "thi_tran", "tt": "thi_tran",
-    "thanh": "thanh_pho", "tp": "thanh_pho", "tinh": "tinh", "t": "tinh",
+    "thanh": "thanh_pho", "thanhpho": "thanh_pho", "tp": "thanh_pho", "tinh": "tinh", "t": "tinh",
     "duong": "duong", "d": "duong", "pho": "duong", "dg": "duong",
     "dl": "duong", "ql": "duong", "kdc": "duong",
 }
 
 MARKER_ENDINGS = {
-    "ward": frozenset(("phuong", "p", "xa", "x", "tt", "tran")),
-    "province": frozenset(("pho", "tp", "tinh", "t")),
+    "ward": frozenset(("phuong", "phg", "p", "xa", "x", "tt", "tran")),
+    "province": frozenset(("pho", "thanhpho", "tp", "tinh", "t")),
     "street": frozenset(("duong", "d", "pho", "dg", "dl", "ql", "kdc")),
 }
 MARKER_FIELD_BY_ENDING = {
@@ -52,7 +56,8 @@ JOINED_MARKER_PATTERNS = {
     "p": (("ward", "", "phường", "phuong"), ("province", "thành", "phố", "pho"),
           ("ward", "", "p", "p")),
     "x": (("ward", "", "xã", "xa"), ("ward", "", "x", "x")),
-    "t": (("ward", "thị", "trấn", "tran"), ("province", "", "tỉnh", "tinh"),
+    "t": (("province", "", "thànhphố", "thanhpho"), ("ward", "thị", "trấn", "tran"),
+          ("province", "", "tỉnh", "tinh"),
           ("province", "", "tp", "tp"), ("ward", "", "tt", "tt"),
           ("province", "", "t", "t")),
     "d": (("street", "", "đường", "duong"), ("street", "", "đ", "d")),
@@ -73,8 +78,14 @@ class JoinedMarker:
 def joined_markers(tokens: list[Token], index: int, address: str, *, catalog: "Catalog | None" = None):
     """Yield alternative splits of a token, keeping its literal view available."""
     token = tokens[index]
-    if not token.folded or token.folded in MARKER_FIELD_BY_ENDING:
+    if not token.folded:
         return
+    if token.folded in MARKER_FIELD_BY_ENDING:
+        # Allow a single-letter join only when the suffix itself looks
+        # like a capitalized dictionary word, e.g. P + Hương.
+        if not (catalog and len(token.text) > 2 and token.text[1:].istitle()
+                and catalog.window_lengths(token.folded[1:])):
+            return
     recovery_markers = {}
     for field, head, tail, folded_tail in JOINED_MARKER_PATTERNS.get(token.folded[0], ()):
         if len(token.folded) <= len(folded_tail) or not token.folded.startswith(folded_tail):
@@ -83,6 +94,7 @@ def joined_markers(tokens: list[Token], index: int, address: str, *, catalog: "C
             suffix_folded = token.folded[len(folded_tail):]
             if not (catalog.window_lengths(suffix_folded)
                     or catalog.lookup_body_initials(suffix_folded)
+                    or (field == "street" and "/" in suffix_folded)
                     or catalog.abbreviation_lengths(suffix_folded[:1])):
                 continue
         start = token.start
@@ -139,6 +151,25 @@ def joined_markers(tokens: list[Token], index: int, address: str, *, catalog: "C
     yield from recovery_markers.values()
 
 
+def numeric_continuation(tokens, end_index, address):
+    """Keep numeric groups together within a component, including 05-2 and 05.2."""
+    if end_index >= len(tokens) or not tokens[end_index].folded.isdigit():
+        return False
+    gap = address[tokens[end_index - 1].end:tokens[end_index].start]
+    return "\n" not in gap and (gap.isspace() or gap.strip() in ("-", ".", "–", "—"))
+
+
+def month_aliases(catalog, body, start):
+    if (body.folded.count("/") != 1 or not body.folded.replace("/", "").isdigit()
+            or catalog.lookup_body_folded((body.folded,))):
+        return
+    day, month = body.folded.split("/")
+    for entry in catalog.lookup_body_folded((day, "thang", month)):
+        if entry.field == "street":
+            yield Candidate(entry, start, body.end, "abbreviation", score=55.0,
+                            context_marker=True, reasons=("month_abbreviation",))
+
+
 def _retrieve_joined(tokens, catalog, address, literal_candidates):
     literal_scores = {}
     for candidate in literal_candidates:
@@ -149,6 +180,9 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
         if tokens[index].folded[:1] not in JOINED_MARKER_PATTERNS:
             continue
         for marker in joined_markers(tokens, index, address, catalog=catalog):
+            if (marker.field == "street" and "/" in marker.body.folded
+                    and not numeric_continuation(tokens, index + 1, address)):
+                yield from month_aliases(catalog, marker.body, marker.start)
             for entry in catalog.lookup_body_initials(marker.body.folded):
                 if (entry.field == marker.field and accepts_marker(entry, marker.word)
                         and marker.body.text.isupper()):
@@ -164,9 +198,8 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
                        for left, right in zip(window, window[1:])):
                     continue
                 end = window[-1].end
-                if (window[-1].folded.isdigit() and end_index < len(tokens)
-                        and tokens[end_index].folded.isdigit()
-                        and address[end:tokens[end_index].start].isspace()):
+                if (window[-1].folded[-1:].isdigit()
+                        and numeric_continuation(tokens, end_index, address)):
                     continue
                 nfc = tuple(t.nfc for t in window)
                 folded = tuple(t.folded for t in window)
@@ -216,7 +249,7 @@ def accepts_marker(entry: "CatalogEntry", marker_word: str | None) -> bool:
 
 def is_valid_marker_delimiter(sep: str) -> bool:
     """Return True if separation between marker and body is whitespace, dots, colons, or hyphens."""
-    return all(c.isspace() or c in ".:-" for c in sep)
+    return "\n" not in sep and all(c.isspace() or c in ".:-" for c in sep)
 
 
 def find_preceding_marker(
@@ -263,14 +296,14 @@ def find_preceding_marker(
 
     # Check 1-token administrative markers
     if field == "ward":
-        if prev_tok.nfc in ("phường", "xã", "p", "x", "tt"):
+        if prev_tok.nfc in ("phường", "xã", "phg", "p", "x", "tt"):
             return (prev_tok.start, True)
         if prev_tok.folded in ("phuong", "xa"):
             return (prev_tok.start, False)
     elif field == "province":
-        if prev_tok.nfc in ("tỉnh", "tp", "t"):
+        if prev_tok.nfc in ("tỉnh", "thànhphố", "tp", "t"):
             return (prev_tok.start, True)
-        if prev_tok.folded in ("tinh",):
+        if prev_tok.folded in ("tinh", "thanhpho"):
             return (prev_tok.start, False)
     elif field == "street":
         if prev_tok.nfc in ("đường", "đ", "d", "phố", "đg", "dg", "đl", "dl", "ql", "kdc"):
@@ -292,6 +325,22 @@ def conflicts_with_marker(tokens, index, field, address):
                for other in MARKER_ENDINGS)
 
 
+def follows_house_number(tokens, i, address):
+    """Recognize both '74/59Số 2' and '74/59 B Số 2' without crossing fields."""
+    if i < 1:
+        return False
+    previous = tokens[i-1]
+    gap = address[previous.end:tokens[i].start]
+    if "\n" in gap or (gap and not gap.isspace()):
+        return False
+    if len(previous.text) == 1 and previous.text.isupper() and i >= 2:
+        suffix_gap = address[tokens[i-2].end:previous.start]
+        if "\n" in suffix_gap or not suffix_gap.isspace():
+            return False
+        previous = tokens[i-2]
+    return bool(HOUSE_NUMBER.fullmatch(previous.folded))
+
+
 def retrieve_candidates(
     tokens: list[Token],
     catalog: "Catalog",
@@ -310,16 +359,14 @@ def retrieve_candidates(
     tokens_by_start = {t.start: t for t in tokens}
     token_indices = {t.start: index for index, t in enumerate(tokens)}
 
-    # Map to track preceding markers for conjunction propagation
-    # e.g., in "Góc đường Lê Lợi và Trần Hưng Đạo", both get marker credit
-    marked_spans_by_field: dict[str, list[tuple[int, int]]] = {
-        "street": [],
-        "ward": [],
-        "province": [],
-    }
-
     # Bounded token-window scanning
     for i, token in enumerate(tokens):
+        if "/" in token.folded:
+            # A date-like spelling is meaningful only with an explicit street
+            # marker. A literal 3/2 takes precedence over a 3 Tháng 2 alias.
+            marker = find_preceding_marker(tokens, i, "street", address)
+            if marker and not numeric_continuation(tokens, i+1, address):
+                raw_candidates.extend(month_aliases(catalog, token, marker[0]))
         for length in catalog.window_lengths(token.folded):
             if i + length > num_tokens:
                 continue
@@ -348,13 +395,63 @@ def retrieve_candidates(
                         score=60.0 if marker_info else 30.0,
                         context_marker=marker_info is not None, reasons=("province_initials",),
                     ))
-            if (window[-1].folded.isdigit() and i + length < num_tokens
-                    and tokens[i + length].folded.isdigit()
-                    and address[window[-1].end:tokens[i + length].start].isspace()):
-                continue  # An unfinished numeric sequence is not a complete name.
+            if window[-1].folded[-1:].isdigit() and numeric_continuation(tokens, i + length, address):
+                # A detached postal code can follow a complete, marked street.
+                # Never consume a short continuation or guess the name itself.
+                extra = tokens[i + length]
+                if not (length >= 2 and len(extra.text) in (5, 6)
+                        and address[body_end_char:extra.start].isspace()
+                        and i + length + 1 < num_tokens
+                        and "," in address[extra.end:tokens[i + length + 1].start]
+                        and find_preceding_marker(tokens, i, "street", address)
+                        and any(e.field == "street" for e in catalog.lookup_exact(window_nfc))):
+                    continue
+
+            # "Số 4A" and "B5" are also literal street labels. When a
+            # house/lot prefix introduces them before another name, leave
+            # that name for retrieval. Keep "Đường Số 4A" and "21 Số 4A".
+            if (i + length < num_tokens and tokens[i+length].text[0].isalpha()
+                    and not any(c in address[body_end_char:tokens[i+length].start] for c in ",;\n")
+                    and ((length == 2 and token.folded == "so"
+                          and HOUSE_NUMBER.fullmatch(window_folded[1])
+                          and not follows_house_number(tokens, i, address)
+                          and not find_preceding_marker(tokens, i, "street", address))
+                         or (length == 1 and i and tokens[i-1].folded == "lo"
+                             and token.folded[1:].isdigit()
+                             and is_valid_marker_delimiter(address[tokens[i-1].end:token.start])))):
+                continue
+
+            # Only a unique street code may recover omitted leading zeros.
+            # Do this after the numeric-continuation guard, without changing
+            # any number in the input seen by the other matching paths.
+            if (length == 2 and window_folded[1].isdecimal()
+                    and window_nfc[0].replace("đ", "d") == window_folded[0]
+                    and is_valid_marker_delimiter(address[token.end:window[1].start])):
+                for entry in catalog.lookup_unpadded_code(window_folded):
+                    if (i + 2 < num_tokens and tokens[i+2].folded[0].isdigit()
+                            and not any(c in address[body_end_char:tokens[i+2].start] for c in ",;\n")):
+                        continue  # Keep 5-2 and 5.2 distinct from 05.
+                    if conflicts_with_marker(tokens, i, "street", address):
+                        continue
+                    marker = find_preceding_marker(tokens, i, "street", address)
+                    raw_candidates.append(Candidate(
+                        entry, marker[0] if marker else body_start_char, body_end_char,
+                        "abbreviation", score=55.0 if marker else 40.0,
+                        context_marker=marker is not None, reasons=("unpadded_code",)))
 
             # --- 1. Full matches ---
             exact_full = catalog.lookup_exact(window_nfc)
+            if not exact_full and length >= 3 and "đ" in window_nfc[1:-1]:
+                # Expand an internal Đ. only if the entire name, including
+                # the alley and its number, occurs literally in the catalog.
+                pos = window_nfc.index("đ", 1)
+                if address.startswith(".", window[pos].end):
+                    expanded = window_nfc[:pos] + ("đường",) + window_nfc[pos+1:]
+                    for entry in catalog.lookup_exact(expanded):
+                        if entry.field == "street" and not conflicts_with_marker(tokens, i, entry.field, address):
+                            raw_candidates.append(Candidate(
+                                entry, body_start_char, body_end_char, "abbreviation", score=55.0,
+                                context_marker=True, reasons=("embedded_marker",)))
             exact_full_ids = set()
             for entry in exact_full:
                 if conflicts_with_marker(tokens, i, entry.field, address):
@@ -370,9 +467,8 @@ def retrieve_candidates(
                         cand_start = marker_info[0]
 
                 numeric_street_after_house = (
-                    entry.field == "street" and window_folded[0] == "so" and i > 0
-                    and tokens[i - 1].folded.replace("/", "").isdigit()
-                    and address[tokens[i - 1].end:token.start].isspace()
+                    entry.field == "street" and window_folded[0] == "so"
+                    and follows_house_number(tokens, i, address)
                     and (i + length == num_tokens or any(
                         c in address[body_end_char:tokens[i + length].start] for c in ",;\n"))
                 )
@@ -393,8 +489,6 @@ def retrieve_candidates(
                         reasons=reasons,
                     )
                 )
-                if has_marker:
-                    marked_spans_by_field[entry.field].append((cand_start, body_end_char))
 
             folded_full = catalog.lookup_folded(window_folded)
             for entry in folded_full:
@@ -411,9 +505,8 @@ def retrieve_candidates(
                         cand_start = marker_info[0]
 
                 numeric_street_after_house = (
-                    entry.field == "street" and window_folded[0] == "so" and i > 0
-                    and tokens[i - 1].folded.replace("/", "").isdigit()
-                    and address[tokens[i - 1].end:token.start].isspace()
+                    entry.field == "street" and window_folded[0] == "so"
+                    and follows_house_number(tokens, i, address)
                     and (i + length == num_tokens or any(
                         c in address[body_end_char:tokens[i + length].start] for c in ",;\n"))
                 )
@@ -471,8 +564,6 @@ def retrieve_candidates(
                         reasons=reasons,
                     )
                 )
-                if has_marker:
-                    marked_spans_by_field[entry.field].append((cand_start, body_end_char))
 
             folded_body = catalog.lookup_body_folded(window_folded)
             for entry in folded_body:
@@ -502,17 +593,20 @@ def retrieve_candidates(
                     )
                 )
 
-    for candidate in _retrieve_joined(tokens, catalog, address, raw_candidates):
-        raw_candidates.append(candidate)
-        if candidate.path == "exact":
-            marked_spans_by_field[candidate.field].append(candidate.span)
+    raw_candidates.extend(_retrieve_joined(tokens, catalog, address, raw_candidates))
+    literal_spans = {(c.field, c.start, c.end) for c in raw_candidates
+                     if c.path in ("exact", "folded") and "joined_marker" not in c.reasons}
 
     # Name-body abbreviations: each observed word may be a prefix of its
     # dictionary word. Keep every collision so selection can abstain.
-    for i, token in enumerate(tokens):
+    for i, token in enumerate(tokens if num_tokens <= MAX_RECOVERY_TOKENS else ()):
         first = token.folded[:1]
         if not first or not first.isalpha() or token.folded in MARKER_FIELD_BY_ENDING:
             continue
+        if (len(token.text) == 1 and token.text.isupper() and follows_house_number(tokens, i, address)
+                and i + 1 < num_tokens and tokens[i+1].text[0].isalpha()
+                and address[token.end:tokens[i+1].start].isspace()):
+            continue  # A detached house suffix cannot seed a competing abbreviation.
         for length in catalog.abbreviation_lengths(first):
             if i + length > num_tokens:
                 continue
@@ -528,13 +622,15 @@ def retrieve_candidates(
             if not all(word.isalpha() for word in observed):
                 continue
             for entry in catalog.lookup_abbreviation_starts(length, first):
-                if conflicts_with_marker(tokens, i, entry.field, address):
-                    continue
                 body = entry.body_folded_tokens
+                if not body[0].startswith(observed[0]):
+                    continue
                 if not all(name.startswith(short) for name, short in zip(body, observed)):
                     continue
                 if observed == body:
                     continue  # The ordinary folded path has stronger evidence.
+                if conflicts_with_marker(tokens, i, entry.field, address):
+                    continue
                 marker = find_preceding_marker(tokens, i, entry.field, address)
                 if marker is not None and not accepts_marker(entry, tokens_by_start[marker[0]].folded):
                     continue
@@ -550,7 +646,7 @@ def retrieve_candidates(
                     context_marker=marker is not None, reasons=("name_abbreviation",),
                 ))
 
-        if (len(token.folded) >= 2 and token.folded.isalpha() and token.text.isupper()
+        if (len(token.folded) >= 2 and token.folded.isalnum() and token.text.isupper()
                 and token.nfc.replace("đ", "d") == token.folded):
             for entry in catalog.lookup_body_initials(token.folded):
                 if conflicts_with_marker(tokens, i, entry.field, address):
@@ -576,6 +672,8 @@ def retrieve_candidates(
                 if i + length > num_tokens:
                     continue
                 window = [marker.body, *tokens[i + 1:i + length]]
+                if (marker.field, marker.start, window[-1].end) in literal_spans:
+                    continue  # A complete folded name outranks a speculative joined abbreviation.
                 if any(any(c in address[left.end:right.start] for c in ",;\n")
                        for left, right in zip(window, window[1:])):
                     continue
@@ -594,43 +692,40 @@ def retrieve_candidates(
                         reasons=("joined_marker", "name_abbreviation"),
                     ))
 
-    # Conjunction-marker propagation:
-    # In coordinate structures like "đường X và Y", propagate marker evidence to Y
-    # so unrelated competing streets remain equal and abstain deterministically.
-    enhanced_candidates: list[Candidate] = []
-    marked_street_ends = {end for _, end in marked_spans_by_field["street"]}
+    # Both sides of a coordinated street share the same marker credit,
+    # including a canonical prefix bonus. Never cross a component boundary.
+    marked_scores = {}
     for cand in raw_candidates:
-        if not cand.context_marker and cand.entry.field == "street":
-            # Check if immediately preceded by conjunction 'và' / 'va'
-            # and a prior marked street candidate
-            start_idx = token_indices.get(cand.start)
-            preceding_tok_idx = start_idx - 1 if start_idx is not None else None
-            if preceding_tok_idx is not None and preceding_tok_idx >= 1:
-                conj_tok = tokens[preceding_tok_idx]
-                if conj_tok.nfc in ("và", "va"):
-                    # Check if any prior marked street span ends right before the conjunction
-                    m_end = tokens[preceding_tok_idx - 1].end
-                    if m_end in marked_street_ends and address[m_end:conj_tok.start].isspace():
-                        score = (
-                            FULL_EXACT_SCORE
-                            if cand.path == "exact"
-                            else FULL_FOLDED_SCORE
-                        )
-                        cand = Candidate(
-                            entry=cand.entry,
-                            start=cand.start,
-                            end=cand.end,
-                            path=cand.path,
-                            cost=cand.cost,
-                            score=score,
-                            context_marker=True,
-                            reasons=cand.reasons + ("conjunction_marker",),
-                        )
+        if cand.field == "street" and cand.context_marker and cand.path in ("exact", "folded"):
+            key = (cand.end, cand.path)
+            marked_scores[key] = max(cand.score, marked_scores.get(key, 0.0))
+    coordinated = set()
+    enhanced_candidates = []
+    for cand in raw_candidates:
+        i = token_indices.get(cand.start, 0)
+        if (marked_scores and i and not cand.context_marker and cand.field == "street"
+                and cand.path in ("exact", "folded")):
+            prior = tokens[i-1]
+            gap = address[prior.end:cand.start]
+            left_end = None
+            if gap.strip() == "&" and "\n" not in gap:
+                left_end = prior.end
+            elif i >= 2 and prior.nfc in ("và", "va"):
+                before = address[tokens[i-2].end:prior.start]
+                if gap.isspace() and before.isspace() and "\n" not in gap + before:
+                    left_end = tokens[i-2].end
+            if left_end is not None and (left_end, cand.path) in marked_scores:
+                coordinated.add(cand.span)
+                cand = Candidate(cand.entry, cand.start, cand.end, cand.path,
+                                 score=marked_scores[left_end, cand.path], context_marker=True,
+                                 reasons=cand.reasons + ("conjunction_marker",))
         enhanced_candidates.append(cand)
 
     # Deduplicate by (entry ID, start, end) character offsets, strictly preferring exact
     deduped: dict[tuple[int, int, int], Candidate] = {}
     for cand in enhanced_candidates:
+        if coordinated and cand.field != "street" and not cand.context_marker and cand.span in coordinated:
+            continue
         key = (cand.entry.entry_id, cand.start, cand.end)
         if key not in deduped:
             deduped[key] = cand

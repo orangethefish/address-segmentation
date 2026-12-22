@@ -13,12 +13,13 @@ Build both files from the maintained matcher. Replace `Group_01` with your assig
 ```sh
 python3.14 -m tools.build_submission --group Group_01
 python3.14 -m tools.evaluate_teacher_v2 --output reports/teacher-v2/package.json
+python3.14 -m tools.probe_teacher_v2 --boundaries --output reports/teacher-v2/boundaries.json
 python3.14 -m tools.benchmark_solution --solution Group_01/Group_01.py --output reports/teacher-v2/public-314.json
 ```
 
 The notebook preserves the teacher's grading cells and clears saved outputs. The Python file is importable with the standard library alone. Running it as a script also runs the grader, whose public downloads require `gdown` and whose workbook uses pandas and XlsxWriter.
 
-See the [v2 implementation report](docs/teacher-v2-results.md) for public accuracy, stress tests, reproduction commands, and the remaining Colab check.
+The [boundary and timing review](docs/private-trial-review.md) covers the latest fixes, operation limits, and steps to reproduce the comparisons on the fixed public inventories. The [v2 implementation report](docs/teacher-v2-results.md) covers earlier benchmarks and the remaining Colab check.
 
 ---
 

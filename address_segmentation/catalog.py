@@ -22,7 +22,7 @@ from collections.abc import Sequence, Set
 from dataclasses import dataclass
 from typing import Any
 
-from address_segmentation.normalize import tokenize_label
+from address_segmentation.normalize import tokenize, tokenize_label
 
 # Lexicographically sorted field names for stable ID assignment: 'province' < 'street' < 'ward'
 LEXICOGRAPHICAL_FIELDS: tuple[str, ...] = ("province", "street", "ward")
@@ -206,6 +206,7 @@ class Catalog:
         province_initials: dict[str, list[CatalogEntry]] = {}
         abbreviation_starts: dict[tuple[int, str], list[CatalogEntry]] = {}
         body_initials: dict[str, list[CatalogEntry]] = {}
+        unpadded_codes: dict[tuple[str, str], list[CatalogEntry]] = {}
         lengths: set[int] = set()
 
         for entry in self._entries:
@@ -217,11 +218,25 @@ class Catalog:
             body_exact_map.setdefault(entry.body_nfc_tokens, []).append(entry)
             body_folded_map.setdefault(entry.body_folded_tokens, []).append(entry)
             lengths.add(len(entry.body_nfc_tokens))
+            if entry.field == "street" and len(entry.body_folded_tokens) == 2:
+                code, number = entry.body_folded_tokens
+                if (len(number) > 1 and number.startswith("0") and number.isdecimal()
+                        and len(code) >= 2 and code.isalpha() and code.isascii()
+                        and entry.body_nfc_tokens[0].replace("đ", "d") == code
+                        and tokenize(entry.canonical_label)[-2].text.isupper()):
+                    key = (code, number.lstrip("0") or "0")
+                    unpadded_codes.setdefault(key, []).append(entry)
             if (len(entry.body_folded_tokens) >= 2
                     and all(word.isalpha() for word in entry.body_folded_tokens)):
                 words = entry.body_folded_tokens
                 abbreviation_starts.setdefault((len(words), words[0][0]), []).append(entry)
                 body_initials.setdefault("".join(word[0] for word in words), []).append(entry)
+            if (entry.field == "street" and len(entry.body_folded_tokens) >= 3
+                    and entry.body_folded_tokens[-1].isdigit()
+                    and all(w.isalpha() for w in entry.body_folded_tokens[:-1])):
+                words = entry.body_folded_tokens
+                code = "".join(w[0] for w in words[:-1]) + words[-1]
+                body_initials.setdefault(code, []).append(entry)
             if (entry.field == "province" and len(entry.body_folded_tokens) >= 2
                     and all(word.isalpha() for word in entry.body_folded_tokens)):
                 initials = "".join(word[0] for word in entry.body_folded_tokens)
@@ -244,6 +259,9 @@ class Catalog:
         self._province_initials = {k: tuple(v) for k, v in province_initials.items()}
         self._abbreviation_starts = {k: tuple(v) for k, v in abbreviation_starts.items()}
         self._body_initials = {k: tuple(v) for k, v in body_initials.items()}
+        # A literal name always wins. Multiple possible paddings are ambiguous.
+        self._unpadded_codes = {k: tuple(v) for k, v in unpadded_codes.items()
+                                if len(v) == 1 and k not in body_folded_map and k not in folded_map}
         abbreviation_lengths: dict[str, set[int]] = {}
         for length, initial in abbreviation_starts:
             abbreviation_lengths.setdefault(initial, set()).add(length)
@@ -299,6 +317,9 @@ class Catalog:
     def lookup_body_initials(self, text: str) -> tuple[CatalogEntry, ...]:
         """Find names by concatenated body initials, retaining collisions."""
         return self._body_initials.get(text, ())
+
+    def lookup_unpadded_code(self, words: tuple[str, str]) -> tuple[CatalogEntry, ...]:
+        return self._unpadded_codes.get(words, ())
 
     def window_lengths(self, first_folded_token: str) -> tuple[int, ...]:
         """Only exact windows whose first token can start an indexed name or alias."""

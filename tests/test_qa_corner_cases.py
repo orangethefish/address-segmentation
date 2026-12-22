@@ -24,8 +24,8 @@ ALL_CASES = build_corner_cases()
 
 
 def _assert_category(test_case: unittest.TestCase, prefix: str) -> None:
-    subset = [c for c in ALL_CASES if c.category == prefix and c.kind == "BUG"]
-    test_case.assertTrue(subset, f"No BUG cases found for category {prefix}")
+    subset = [c for c in ALL_CASES if c.category == prefix and c.kind in ("BUG", "AMBIGUOUS")]
+    test_case.assertTrue(subset, f"No regression cases found for category {prefix}")
     for case in subset:
         with test_case.subTest(case_id=case.case_id, address=case.address):
             actual = SOLUTIONS[case.dict_key].process(case.address)

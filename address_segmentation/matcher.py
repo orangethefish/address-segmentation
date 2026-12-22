@@ -31,13 +31,14 @@ from address_segmentation.approximate import (
     ApproximateIndex,
     recover_fuzzy_candidates,
     extract_spans,
+    infer_components,
 )
 from address_segmentation.catalog import Catalog
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import Token, tokenize
-from address_segmentation.retrieve import retrieve_candidates
+from address_segmentation.normalize import Token, address_view, bound_repetitions
+from address_segmentation.retrieve import MAX_RECOVERY_TOKENS, retrieve_candidates
 from address_segmentation.select import select_candidates
-from address_segmentation.typing import TypingIndex, recover_typing, contradicts_tone
+from address_segmentation.typing import TypingIndex, recover_typing, contradicts_tone, typed_markers
 
 
 class AddressMatcher:
@@ -95,7 +96,9 @@ class AddressMatcher:
         self, address: str
     ) -> tuple[dict[str, str | None], list[Candidate], list[Candidate], list[Candidate], dict[str, Any], dict[str, Any]]:
         """Internal unified execution pipeline for identify and identify_with_trace."""
-        tokens = tokenize(address)
+        if len(address) >= 512:
+            address = bound_repetitions(address, max(self._catalog.max_tokens, self._config.top_k) + 2)
+        address, tokens = address_view(address, self._catalog)
         if not tokens or self._catalog.max_tokens == 0:
             empty_result: dict[str, str | None] = {
                 "street": None,
@@ -129,15 +132,19 @@ class AddressMatcher:
             }
             return empty_result, [], [], [], empty_selection, empty_budgets
 
+        if self._config.enable_typing:
+            tokens = typed_markers(tokens, self._catalog)
+        compact = self._typing_index.compact if self._config.enable_compact else None
+        address, inferred_fields = infer_components(address, tokens, self._approx_index, self._catalog, compact)
         # 1. Exact and folded retrieval (Stage C)
         exact_retrieved = retrieve_candidates(
             tokens, self._catalog, self._config, address
         )
 
         # 2. Fast path for full exact address with no suspicious tail
-        if not (self._config.enable_fuzzy or self._typing_index) or self._is_full_exact_fast_path(
-            address, tokens, exact_retrieved
-        ):
+        fully_covered = self._is_full_exact_fast_path(address, tokens, exact_retrieved)
+        over_limit = len(tokens) > MAX_RECOVERY_TOKENS
+        if fully_covered or over_limit or not (self._config.enable_fuzzy or self._typing_index):
             all_retrieved = exact_retrieved
             all_verified = exact_retrieved
             budget_trace: dict[str, Any] = {
@@ -156,8 +163,11 @@ class AddressMatcher:
                 "exhausted": False,
             }
             result, retained, selection_trace = select_candidates(
-                all_verified, self._config
+                all_verified, self._config, fully_covered=fully_covered
             )
+            if over_limit:
+                budget_trace["exhausted"] = True
+                budget_trace["exhaustion_flags"] = {"input_tokens": True}
             return (
                 result,
                 all_retrieved,
@@ -168,7 +178,8 @@ class AddressMatcher:
             )
 
         # 3. Approximate fuzzy recovery (Stage D)
-        span_data = extract_spans(address, tokens, exact_retrieved, self._config.max_fuzzy_spans)
+        span_data = extract_spans(address, tokens, exact_retrieved, self._config.max_fuzzy_spans,
+                                  inferred_fields)
         fuzzy_retrieved, fuzzy_verified = [], []
         exhausted_fields, suspicious_to_abstain = set(), []
         budget_trace = {
