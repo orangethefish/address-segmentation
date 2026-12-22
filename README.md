@@ -18,7 +18,7 @@ python3.14 -m tools.benchmark_solution --solution Group_01/Group_01.py --output 
 
 The notebook preserves the teacher's grading cells and clears saved outputs. The Python file is importable with the standard library alone. Running it as a script also runs the grader, whose public downloads require `gdown` and whose workbook uses pandas and XlsxWriter.
 
-See the [v2 implementation report](docs/teacher-v2-results.md) for public accuracy, stress tests, reproduction commands, and the remaining Colab check.
+The [private trial investigation](docs/private-trial-review.md) covers the latest fixes, timing measurements, and steps to reproduce the comparisons on the fixed public inventories. The [v2 implementation report](docs/teacher-v2-results.md) covers earlier benchmarks and the remaining Colab check.
 
 ---
 

@@ -154,6 +154,7 @@ def dictionary_records(matcher):
                               ("body_folded", catalog._body_folded_index),
                               ("initials", catalog._province_initials),
                               ("abbr_starts", catalog._abbreviation_starts),
+                              ("unpadded_codes", catalog._unpadded_codes),
                               ("body_initials", catalog._body_initials)):
         for key, entries in values.items():
             yield namespace, key, [entry.entry_id for entry in entries]
@@ -163,6 +164,10 @@ def dictionary_records(matcher):
         yield "abbr_lengths", key, lengths
     approx = matcher._approx_index
     if approx is not None:
+        for key, forms in approx.guarded.items():
+            yield "guarded", key, [form.form_id for form in forms]
+        for key, fields in approx.boundaries.items():
+            yield "boundaries", key, fields
         for form in approx._forms:
             yield "form", form.form_id, [form.form_id, form.entry.entry_id, form.form_type,
                                          form.folded_text, form.length, form.trigrams, form.character_counts]

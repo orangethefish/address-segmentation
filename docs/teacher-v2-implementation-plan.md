@@ -13,8 +13,15 @@ Adapt the existing Vietnamese address matcher to the teacher's v2 notebook,
 improve its handling of joined administrative markers, and produce a tested
 submission in the required notebook and Python formats.
 
-The teacher confirms that addresses form geographically valid combinations. The
-submission interface provides three independent name lists. **Implement v2 on
+**Grading update recorded 2026-12-22.** The instructor's latest clarification,
+relayed by the team, supersedes the geographic guarantee in the original
+quick-start Q&A. A street, ward and province in one test input may come from
+three unrelated locations. This prevents solving the task by precomputing
+mutations of a list of known addresses. Do not use geographic relationships or
+public co-occurrence to filter, score or break ties between labels. Test
+recombined inputs with the same three inventories.
+
+The submission interface provides three independent name lists. **Implement v2 on
 `main` and treat the supplied dataset as flat.** Build the matcher from those
 lists and use text evidence and source spans to resolve competing matches.
 Use public answers for offline evaluation. The legacy relationship data and
@@ -369,7 +376,8 @@ the validation commands and current timing evidence.
 
 Implement the same flat-list contract on `feature/implement-with-trie-and-dp`.
 The teacher's [quick start](../teacher-info/Quick%20start_v2.docx) confirms the
-submission layout and valid geographic combinations. The
+submission layout. The [grading update](#1-objective-and-agreed-direction)
+also applies to this branch. The
 [executable notebook](../teacher-info/GettingStarted_v2.ipynb) defines the
 three-list constructor, exact-label scoring, and `process()` timer. Follow the
 notebook's constructor where the quick-start screenshot shows an older form.

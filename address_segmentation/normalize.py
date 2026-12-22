@@ -125,3 +125,57 @@ def tokenize_label(
         nfc_words.append(forms[0])
         folded_words.append(forms[1])
     return tuple(nfc_words), tuple(folded_words)
+
+
+HOUSE_NUMBER = re.compile(r"[0-9]+[a-z]?(?:/[0-9]+[a-z]?)*")
+ATTACHED_NUMBER = re.compile(r"[0-9]+(?:/[0-9]+)*(?=[^\W\d_][^\W_])")
+# Only replace punctuation in the matching view. Keep every source offset intact.
+FIELD_SLASH = re.compile(r"(?<!\d)/|/(?!\d)")
+FIELD_DASH = re.compile(r"(?<=\s)[–—-](?=\s)(?!\s*\d)")
+DOTTED_CITY = re.compile(r"\b[tT]\.[pP]\.")
+
+
+DELIVERY_NOTE = re.compile(r"\(\s*(?:gần|gửi từ|đối diện|cạnh)\s+[^()]*\)\s*$", re.IGNORECASE)
+
+
+def address_view(address: str, catalog):
+    """Separate components without changing label tokenization or source positions."""
+    if "(" in address and address.count(",") >= 2:
+        address = DELIVERY_NOTE.sub("", address)
+    if "|" in address:
+        address = address.replace("|", ",")
+    if "." in address:
+        address = DOTTED_CITY.sub("TP. ", address)
+    # Keep literal labels that contain punctuation, e.g. Bà Rịa - Vũng Tàu.
+    cuts = {m.start() for m in FIELD_DASH.finditer(address)}
+    if "/" in address:
+        slashes = {m.start() for m in FIELD_SLASH.finditer(address)}
+        if len(slashes) >= 2:
+            cuts.update(slashes)
+    tokens = tokenize(address)
+    if cuts:
+        for i, token in enumerate(tokens):
+            for size in catalog.window_lengths(token.folded):
+                if i + size > len(tokens):
+                    continue
+                window = tokens[i:i+size]
+                entries = catalog.lookup_body_folded(tuple(t.folded for t in window))
+                if any(any(mark in e.canonical_label for mark in "/-–—") for e in entries):
+                    cuts.difference_update(range(token.start, window[-1].end))
+        if cuts:
+            address = "".join("," if pos in cuts else c for pos, c in enumerate(address))
+            tokens = tokenize(address)
+    if tokens and tokens[0].text[0].isdigit():
+        first = tokens[0]
+        hit = ATTACHED_NUMBER.match(first.text)
+        if hit and not catalog.window_lengths(first.folded):
+            cut = first.start + hit.end()
+            suffix = first.text[hit.end():]
+            folded_suffix = fold_accents(suffix)
+            if not folded_suffix.isalpha() and not catalog.window_lengths(folded_suffix):
+                return address, tokens
+            tokens[:1] = [
+                Token(hit[0], hit[0], hit[0], first.start, cut),
+                Token(suffix, normalize_nfc(suffix).casefold(), folded_suffix, cut, first.end),
+            ]
+    return address, tokens

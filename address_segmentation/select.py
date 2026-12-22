@@ -73,6 +73,12 @@ def supersede_contained_prefixes(candidates: list[Candidate]) -> list[Candidate]
                     continue
                 if short.field != longer.field and short.context_marker:
                     continue
+                if (longer.path == "fuzzy" and longer.cost == 1 and short.path == "abbreviation"
+                        and longer.start == short.start and short.field == longer.field
+                        and longer.score >= short.score and not short.context_marker):
+                    # The last word of an apparent abbreviation may simply be
+                    # the middle of a longer, fully verified name.
+                    removed.add(id(short))
                 if longer.path in ("exact", "folded") and "province_initials" not in longer.reasons:
                     # A fully observed name supersedes its contained name fragments,
                     # including suffixes. Preserve explicit accent evidence: an exact
@@ -103,6 +109,7 @@ def spans_overlap(c1: Candidate, c2: Candidate) -> bool:
 def select_candidates(
     verified_candidates: list[Candidate],
     config: MatcherConfig,
+    *, fully_covered: bool = False,
 ) -> tuple[dict[str, str | None], list[Candidate], dict[str, Any]]:
     """Jointly evaluate candidate combinations and return (result, retained_candidates, selection_trace).
 
@@ -130,12 +137,13 @@ def select_candidates(
             key=lambda c: (-c.score, c.cost, c.start, c.end, c.entry.entry_id),
         )
         if (len(sorted_f) > config.top_k
-                and sorted_f[0].score > sorted_f[1].score + config.ambiguity_margin
+                and (sorted_f[0].score > sorted_f[1].score + config.ambiguity_margin
+                     or (fully_covered and all(c.label == sorted_f[0].label for c in sorted_f)))
                 and not any(spans_overlap(sorted_f[0], other)
                             for field in FIELDS if field != f for other in by_field[field])):
-            # A strictly stronger candidate with no cross-field conflicts is
-            # present in every optimal combination. Dropping weaker alternatives
-            # cannot change any field's decision.
+            # With no cross-field conflicts the best occurrence dominates
+            # weaker alternatives. Collapse repetitions only when there is
+            # no unexplained text that could hide another interpretation.
             retained_by_field[f] = sorted_f[:1]
         elif len(sorted_f) > config.top_k:
             # Conservative pruning: null field before scoring to avoid retained

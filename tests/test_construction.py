@@ -46,6 +46,13 @@ class ConstructionTests(unittest.TestCase):
                            provinces=["Hòa Bình"])
         self.assertEqual(catalog.entries, permuted.entries)
 
+    def test_unpadded_code_requires_one_uncontested_street(self):
+        key = ("dcd", "5")
+        self.assertEqual(Catalog(streets=["ĐCD 05"]).lookup_unpadded_code(key)[0].canonical_label, "ĐCD 05")
+        for labels in (["ĐCD 05", "ĐCD 005"], ["ĐCD 05", "ĐCD 5"], ["ĐCD 05", "Đường DCD 5"]):
+            self.assertEqual(Catalog(streets=labels).lookup_unpadded_code(key), ())
+        self.assertEqual(Catalog(streets=["Số 05"]).lookup_unpadded_code(("so", "5")), ())
+
     def test_typing_forms_retain_full_body_collisions_and_numeric_exclusion(self):
         catalog = Catalog(streets=["Lê Lợi", "Le Loi", "3/2"],
                           wards=["Phường Lê Lợi"])
