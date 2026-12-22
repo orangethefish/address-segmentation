@@ -47,8 +47,8 @@ _CHAR_SHIFT = {c: i * 6 for i, c in enumerate(" abcdefghijklmnopqrstuvwxyz")}
 _TONE_MARKS = frozenset("\u0301\u0300\u0309\u0303\u0323")
 
 
-def _has_tone_mark(word: str) -> bool:
-    return any(c in _TONE_MARKS for c in unicodedata.normalize("NFD", word))
+def _word_tones(word: str) -> frozenset[str]:
+    return frozenset(c for c in unicodedata.normalize("NFD", word) if c in _TONE_MARKS)
 
 
 def _strip_tones(word: str) -> str:
@@ -1090,15 +1090,28 @@ def recover_fuzzy_candidates(
                                     and diffs[0][0].nfc != diffs[0][0].folded
                                     and min(len(diffs[0][0].folded), len(diffs[0][1])) <= 3):
                                 continue
-                        eff_obs = " ".join(
-                            w.nfc if w.nfc != w.folded else w.folded
-                            for w in span.words
-                        )
-                        eff_tgt = " ".join(
-                            (tn if _has_tone_mark(w.nfc) else _strip_tones(tn))
-                            if w.nfc != w.folded else tf_w
-                            for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens)
-                        )
+                        obs_parts = []
+                        tgt_parts = []
+                        for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens):
+                            if w.nfc == w.folded:
+                                obs_parts.append(w.folded)
+                                tgt_parts.append(tf_w)
+                            else:
+                                obs_tones = _word_tones(w.nfc)
+                                if not obs_tones:
+                                    obs_parts.append(w.nfc)
+                                    tgt_parts.append(_strip_tones(tn))
+                                elif w.folded != tf_w and obs_tones == _word_tones(tn):
+                                    # Same explicit tone on a differing syllable (e.g. vowel
+                                    # transposition after TY14 tone normalization: đọa vs đạo,
+                                    # thỷu vs thủy): keep vowel shapes/đ, allow carrier shift.
+                                    obs_parts.append(_strip_tones(w.nfc))
+                                    tgt_parts.append(_strip_tones(tn))
+                                else:
+                                    obs_parts.append(w.nfc)
+                                    tgt_parts.append(tn)
+                        eff_obs = " ".join(obs_parts)
+                        eff_tgt = " ".join(tgt_parts)
                     else:
                         eff_obs, eff_tgt = observed, target
                     nfc_limit = 1 if dist == 1 else dist + 1
