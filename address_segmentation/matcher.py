@@ -37,7 +37,7 @@ from address_segmentation.catalog import Catalog
 from address_segmentation.model import Candidate, MatcherConfig
 from address_segmentation.normalize import Token, address_view, bound_repetitions
 from address_segmentation.retrieve import MAX_RECOVERY_TOKENS, retrieve_candidates
-from address_segmentation.select import select_candidates
+from address_segmentation.select import select_candidates, spans_overlap
 from address_segmentation.typing import TypingIndex, recover_typing, contradicts_tone, typed_markers
 
 
@@ -80,8 +80,30 @@ class AddressMatcher:
         """Check if address is completely explained by exact matches with no suspicious tails."""
         if not exact_candidates:
             return False
-        intervals = sorted((c.start, c.end) for c in exact_candidates
-                           if c.path in ("exact", "folded") and "province_initials" not in c.reasons)
+        eligible = [
+            c for c in exact_candidates
+            if c.path in ("exact", "folded") and "province_initials" not in c.reasons
+        ]
+        if not eligible:
+            return False
+        result, _, _ = select_candidates(eligible, self._config, tokens=tokens)
+        by_field: dict[str, list[Candidate]] = {"street": [], "ward": [], "province": []}
+        for c in eligible:
+            by_field[c.field].append(c)
+        intervals: list[tuple[int, int]] = []
+        for field, cands in by_field.items():
+            winner = result.get(field)
+            if winner is not None:
+                intervals.extend((c.start, c.end) for c in cands if c.label == winner)
+            else:
+                intervals.extend(
+                    (c.start, c.end) for c in cands
+                    if not any(
+                        other.score > c.score and not spans_overlap(c, other)
+                        for other in cands
+                    )
+                )
+        intervals.sort()
         position, covered_end = 0, -1
         for token in tokens:
             while position < len(intervals) and intervals[position][0] <= token.start:
@@ -163,7 +185,7 @@ class AddressMatcher:
                 "exhausted": False,
             }
             result, retained, selection_trace = select_candidates(
-                all_verified, self._config, fully_covered=fully_covered
+                all_verified, self._config, fully_covered=fully_covered, tokens=tokens
             )
             if over_limit:
                 budget_trace["exhausted"] = True
@@ -259,7 +281,7 @@ class AddressMatcher:
 
         # 4. Joint selection
         result, retained, selection_trace = select_candidates(
-            all_verified, self._config
+            all_verified, self._config, tokens=tokens
         )
 
         # Record budget exhaustion in selection rejection reasons if field is null

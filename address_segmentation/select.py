@@ -28,17 +28,48 @@ Unlike single-field independent matching, joint selection evaluates complete tri
 """
 
 from bisect import bisect_left
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from address_segmentation.model import Candidate, MatcherConfig
 
 if TYPE_CHECKING:
-    pass
+    from address_segmentation.normalize import Token
 
 FIELDS: tuple[str, ...] = ("street", "ward", "province")
 
 
-def supersede_contained_prefixes(candidates: list[Candidate]) -> list[Candidate]:
+def _has_conflicting_accents(
+    longer: Candidate,
+    short: Candidate,
+    tokens: Sequence["Token"],
+) -> bool:
+    """Return True if tokens under `longer` outside `short` have explicit accents disagreeing with `longer`."""
+    longer_tokens = [t for t in tokens if t.start >= longer.start and t.end <= longer.end]
+    if len(longer_tokens) == len(longer.entry.nfc_tokens):
+        target_nfc = longer.entry.nfc_tokens
+    elif len(longer_tokens) == len(longer.entry.body_nfc_tokens):
+        target_nfc = longer.entry.body_nfc_tokens
+    else:
+        target_set = frozenset(longer.entry.nfc_tokens)
+        return any(
+            (t.end <= short.start or t.start >= short.end)
+            and t.nfc != t.folded
+            and t.nfc not in target_set
+            for t in longer_tokens
+        )
+    return any(
+        (t.end <= short.start or t.start >= short.end)
+        and t.nfc != t.folded
+        and t.nfc != target_tok
+        for t, target_tok in zip(longer_tokens, target_nfc)
+    )
+
+
+def supersede_contained_prefixes(
+    candidates: list[Candidate],
+    tokens: Sequence["Token"] | None = None,
+) -> list[Candidate]:
     """Prefer complete names over their contained fragments at one occurrence.
 
     Full exact/folded names explain unmarked fragments across fields; recovered
@@ -88,6 +119,10 @@ def supersede_contained_prefixes(candidates: list[Candidate]) -> list[Candidate]
                     if (small and len(small) < len(large)
                             and any(large[i:i + len(small)] == small
                                     for i in range(len(large) - len(small) + 1))):
+                        if (longer.path == "folded" and short.path == "exact"
+                                and tokens is not None
+                                and _has_conflicting_accents(longer, short, tokens)):
+                            continue
                         removed.add(id(short))
                 elif (longer.path in ("fuzzy", "compact", "telex", "vni", "abbreviation")
                       and longer.cost <= 2 and longer.score >= 10.0):
@@ -109,7 +144,9 @@ def spans_overlap(c1: Candidate, c2: Candidate) -> bool:
 def select_candidates(
     verified_candidates: list[Candidate],
     config: MatcherConfig,
-    *, fully_covered: bool = False,
+    *,
+    fully_covered: bool = False,
+    tokens: Sequence["Token"] | None = None,
 ) -> tuple[dict[str, str | None], list[Candidate], dict[str, Any]]:
     """Jointly evaluate candidate combinations and return (result, retained_candidates, selection_trace).
 
@@ -119,7 +156,10 @@ def select_candidates(
       pruned_fields, and rejection_reasons.
     """
     # Step 1: Supersede contained name fragments at the same occurrence
-    post_supersede = supersede_contained_prefixes([c for c in verified_candidates if c.score >= config.min_score])
+    post_supersede = supersede_contained_prefixes(
+        [c for c in verified_candidates if c.score >= config.min_score],
+        tokens=tokens,
+    )
 
     # Step 2: Top-K Pruning per field
     by_field: dict[str, list[Candidate]] = {f: [] for f in FIELDS}

@@ -31,6 +31,8 @@ LEXICOGRAPHICAL_FIELDS: tuple[str, ...] = ("province", "street", "ward")
 WARD_PREFIX_PATTERNS: tuple[tuple[str, ...], ...] = (
     ("thị", "trấn"),
     ("thi", "tran"),
+    ("đặc", "khu"),
+    ("dac", "khu"),
     ("phường",),
     ("phuong",),
     ("p",),
@@ -38,6 +40,8 @@ WARD_PREFIX_PATTERNS: tuple[tuple[str, ...], ...] = (
     ("xa",),
     ("x",),
     ("tt",),
+    ("đk",),
+    ("dk",),
 )
 
 PROVINCE_PREFIX_PATTERNS: tuple[tuple[str, ...], ...] = (
@@ -205,6 +209,7 @@ class Catalog:
         body_folded_map: dict[tuple[str, ...], list[CatalogEntry]] = {}
         province_initials: dict[str, list[CatalogEntry]] = {}
         abbreviation_starts: dict[tuple[int, str], list[CatalogEntry]] = {}
+        abbreviation_starts_2: dict[tuple[int, str], list[CatalogEntry]] = {}
         body_initials: dict[str, list[CatalogEntry]] = {}
         unpadded_codes: dict[tuple[str, str], list[CatalogEntry]] = {}
         lengths: set[int] = set()
@@ -230,6 +235,7 @@ class Catalog:
                     and all(word.isalpha() for word in entry.body_folded_tokens)):
                 words = entry.body_folded_tokens
                 abbreviation_starts.setdefault((len(words), words[0][0]), []).append(entry)
+                abbreviation_starts_2.setdefault((len(words), words[0][:2]), []).append(entry)
                 body_initials.setdefault("".join(word[0] for word in words), []).append(entry)
             if (entry.field == "street" and len(entry.body_folded_tokens) >= 3
                     and entry.body_folded_tokens[-1].isdigit()
@@ -258,6 +264,7 @@ class Catalog:
         }
         self._province_initials = {k: tuple(v) for k, v in province_initials.items()}
         self._abbreviation_starts = {k: tuple(v) for k, v in abbreviation_starts.items()}
+        self._abbreviation_starts_2 = {k: tuple(v) for k, v in abbreviation_starts_2.items()}
         self._body_initials = {k: tuple(v) for k, v in body_initials.items()}
         # A literal name always wins. Multiple possible paddings are ambiguous.
         self._unpadded_codes = {k: tuple(v) for k, v in unpadded_codes.items()
@@ -310,6 +317,10 @@ class Catalog:
     def lookup_abbreviation_starts(self, length: int, initial: str) -> tuple[CatalogEntry, ...]:
         """Find body names of this length beginning with an input initial."""
         return self._abbreviation_starts.get((length, initial), ())
+
+    def lookup_abbreviation_starts_2(self, length: int, prefix: str) -> tuple[CatalogEntry, ...]:
+        """Find body names of this length beginning with a 2-character prefix."""
+        return self._abbreviation_starts_2.get((length, prefix), ())
 
     def abbreviation_lengths(self, initial: str) -> tuple[int, ...]:
         return self._abbreviation_lengths.get(initial, ())
