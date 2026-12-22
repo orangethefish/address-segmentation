@@ -90,18 +90,22 @@ _OLD_TONE_MAP = {
 }
 
 
-def _replace_old_tone(match: re.Match[str]) -> str:
-    first = match.group(1) or match.group(3)
-    second = match.group(2) or match.group(4)
-    return _OLD_TONE_MAP[(first, second)]
-
-
 def normalize_nfc(text: str) -> str:
     """Normalize string to Unicode NFC form with new-style Vietnamese tone placement."""
     nfc = unicodedata.normalize("NFC", text)
     if nfc.isascii():
         return nfc
-    return _OLD_TONE_RE.sub(_replace_old_tone, nfc)
+
+    def replace(match: re.Match[str]) -> str:
+        second = match.group(2) or match.group(4)
+        if match.end() < len(nfc):
+            nxt = nfc[match.end()]
+            if nxt.islower() if second.islower() else nxt.isalpha():
+                return match.group(0)
+        first = match.group(1) or match.group(3)
+        return _OLD_TONE_MAP[(first, second)]
+
+    return _OLD_TONE_RE.sub(replace, nfc)
 
 
 BASIC_TOKEN_PATTERN = re.compile(r"[^\W_]+(?:/[^\W_]+)*")
