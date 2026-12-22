@@ -112,18 +112,21 @@ class Solution:
     _OLD_TONE_MAP = {(first, second): toned_first + out_second for (base_first, base_second), toned_pairs in ((('o', 'a'), (('à', 'ò'), ('á', 'ó'), ('ả', 'ỏ'), ('ã', 'õ'), ('ạ', 'ọ'))), (('o', 'e'), (('è', 'ò'), ('é', 'ó'), ('ẻ', 'ỏ'), ('ẽ', 'õ'), ('ẹ', 'ọ'))), (('u', 'y'), (('ỳ', 'ù'), ('ý', 'ú'), ('ỷ', 'ủ'), ('ỹ', 'ũ'), ('ỵ', 'ụ')))) for second_lower, toned_lower in toned_pairs for first in (base_first, base_first.upper()) for second, out_second in ((second_lower, base_second), (second_lower.upper(), base_second.upper())) for toned_first in (toned_lower if first.islower() else toned_lower.upper(),)}
 
     @staticmethod
-    def _replace_old_tone(match: re.Match[str]) -> str:
-        first = match.group(1) or match.group(3)
-        second = match.group(2) or match.group(4)
-        return Solution._OLD_TONE_MAP[first, second]
-
-    @staticmethod
     def normalize_nfc(text: str) -> str:
         """Normalize string to Unicode NFC form with new-style Vietnamese tone placement."""
         nfc = unicodedata.normalize('NFC', text)
         if nfc.isascii():
             return nfc
-        return Solution._OLD_TONE_RE.sub(Solution._replace_old_tone, nfc)
+
+        def replace(match: re.Match[str]) -> str:
+            second = match.group(2) or match.group(4)
+            if match.end() < len(nfc):
+                nxt = nfc[match.end()]
+                if nxt.islower() if second.islower() else nxt.isalpha():
+                    return match.group(0)
+            first = match.group(1) or match.group(3)
+            return Solution._OLD_TONE_MAP[first, second]
+        return Solution._OLD_TONE_RE.sub(replace, nfc)
 
     BASIC_TOKEN_PATTERN = re.compile('[^\\W_]+(?:/[^\\W_]+)*')
 
@@ -1406,8 +1409,8 @@ class Solution:
     _TONE_MARKS = frozenset('̣́̀̉̃')
 
     @staticmethod
-    def _has_tone_mark(word: str) -> bool:
-        return any((c in Solution._TONE_MARKS for c in unicodedata.normalize('NFD', word)))
+    def _word_tones(word: str) -> frozenset[str]:
+        return frozenset((c for c in unicodedata.normalize('NFD', word) if c in Solution._TONE_MARKS))
 
     @staticmethod
     def _strip_tones(word: str) -> str:
@@ -2245,8 +2248,25 @@ class Solution:
                                 diffs = [(w, tf_w) for w, tf_w in zip(span.words, target_folded_tokens) if w.folded != tf_w]
                                 if len(diffs) == 1 and diffs[0][0].nfc != diffs[0][0].folded and (min(len(diffs[0][0].folded), len(diffs[0][1])) <= 3):
                                     continue
-                            eff_obs = ' '.join((w.nfc if w.nfc != w.folded else w.folded for w in span.words))
-                            eff_tgt = ' '.join(((tn if Solution._has_tone_mark(w.nfc) else Solution._strip_tones(tn)) if w.nfc != w.folded else tf_w for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens)))
+                            obs_parts = []
+                            tgt_parts = []
+                            for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens):
+                                if w.nfc == w.folded:
+                                    obs_parts.append(w.folded)
+                                    tgt_parts.append(tf_w)
+                                else:
+                                    obs_tones = Solution._word_tones(w.nfc)
+                                    if not obs_tones:
+                                        obs_parts.append(w.nfc)
+                                        tgt_parts.append(Solution._strip_tones(tn))
+                                    elif w.folded != tf_w and obs_tones == Solution._word_tones(tn):
+                                        obs_parts.append(Solution._strip_tones(w.nfc))
+                                        tgt_parts.append(Solution._strip_tones(tn))
+                                    else:
+                                        obs_parts.append(w.nfc)
+                                        tgt_parts.append(tn)
+                            eff_obs = ' '.join(obs_parts)
+                            eff_tgt = ' '.join(tgt_parts)
                         else:
                             eff_obs, eff_tgt = (observed, target)
                         nfc_limit = 1 if dist == 1 else dist + 1
