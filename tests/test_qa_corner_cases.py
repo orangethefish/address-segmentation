@@ -7,15 +7,18 @@ defects and missing-field traps for the dev team to resolve before release.
 
 from __future__ import annotations
 
+from pathlib import Path
 import unittest
 
-from Group_01.Group_01 import Solution
+from tools.benchmark_solution import load_solution_class
 from tools.qa_release_checker import (
     TEACHER_DIR,
     build_corner_cases,
     build_custom_dictionaries,
     load_public_inventories,
 )
+
+Solution = load_solution_class(Path("Group_01/Group_01.ipynb"))
 
 PUBLIC_INV, _ = load_public_inventories()
 DICTS = build_custom_dictionaries(PUBLIC_INV)
