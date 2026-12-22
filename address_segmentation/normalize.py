@@ -73,9 +73,39 @@ def preserves_compact_accents(observed: str, target: str) -> bool:
     )
 
 
+_OLD_TONE_RE = re.compile(
+    r"([oO])([àáảãạÀÁẢÃẠèéẻẽẹÈÉẺẼẸ])|(?<![qQ])([uU])([ỳýỷỹỵỲÝỶỸỴ])"
+)
+_OLD_TONE_MAP = {
+    (first, second): toned_first + out_second
+    for (base_first, base_second), toned_pairs in (
+        (("o", "a"), (("à", "ò"), ("á", "ó"), ("ả", "ỏ"), ("ã", "õ"), ("ạ", "ọ"))),
+        (("o", "e"), (("è", "ò"), ("é", "ó"), ("ẻ", "ỏ"), ("ẽ", "õ"), ("ẹ", "ọ"))),
+        (("u", "y"), (("ỳ", "ù"), ("ý", "ú"), ("ỷ", "ủ"), ("ỹ", "ũ"), ("ỵ", "ụ"))),
+    )
+    for second_lower, toned_lower in toned_pairs
+    for first in (base_first, base_first.upper())
+    for second, out_second in ((second_lower, base_second), (second_lower.upper(), base_second.upper()))
+    for toned_first in (toned_lower if first.islower() else toned_lower.upper(),)
+}
+
+
 def normalize_nfc(text: str) -> str:
-    """Normalize string to Unicode NFC form."""
-    return unicodedata.normalize("NFC", text)
+    """Normalize string to Unicode NFC form with new-style Vietnamese tone placement."""
+    nfc = unicodedata.normalize("NFC", text)
+    if nfc.isascii():
+        return nfc
+
+    def replace(match: re.Match[str]) -> str:
+        second = match.group(2) or match.group(4)
+        if match.end() < len(nfc):
+            nxt = nfc[match.end()]
+            if nxt.islower() if second.islower() else nxt.isalpha():
+                return match.group(0)
+        first = match.group(1) or match.group(3)
+        return _OLD_TONE_MAP[(first, second)]
+
+    return _OLD_TONE_RE.sub(replace, nfc)
 
 
 BASIC_TOKEN_PATTERN = re.compile(r"[^\W_]+(?:/[^\W_]+)*")
@@ -124,7 +154,7 @@ def tokenize(text: str) -> list[Token]:
     for token_start, token_end in _token_spans(text):
         raw = text[token_start:token_end]
         if raw not in forms:
-            nfc = unicodedata.normalize("NFC", raw).casefold()
+            nfc = normalize_nfc(raw).casefold()
             forms[raw] = nfc, fold_accents(nfc)
         nfc, folded = forms[raw]
         tokens.append(Token(raw, nfc, folded, token_start, token_end))
@@ -144,7 +174,7 @@ def tokenize_label(
         raw = label[start:end]
         forms = token_cache.get(raw) if token_cache is not None else None
         if forms is None:
-            nfc = unicodedata.normalize("NFC", raw).casefold()
+            nfc = normalize_nfc(raw).casefold()
             forms = (nfc, fold_accents(nfc))
             if token_cache is not None:
                 token_cache[raw] = forms

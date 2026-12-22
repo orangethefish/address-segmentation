@@ -26,8 +26,10 @@ Stage D adds bounded, deterministic typo recovery for address components:
 
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from itertools import islice
 import re
 from typing import Any
+import unicodedata
 from address_segmentation.retrieve import (
     JOINED_MARKER_PATTERNS, MARKER_FIELD_BY_ENDING, accepts_marker, find_preceding_marker, joined_markers,
 )
@@ -39,6 +41,39 @@ from address_segmentation.normalize import HOUSE_NUMBER, Token, preserves_compac
 from address_segmentation.verify import thresholded_osa_distance
 
 COMPONENT_SEPARATOR = re.compile(r"[,;\n]")
+
+_CHAR_BITS = {c: 1 << i for i, c in enumerate(" abcdefghijklmnopqrstuvwxyz")}
+_CHAR_SHIFT = {c: i * 6 for i, c in enumerate(" abcdefghijklmnopqrstuvwxyz")}
+_TONE_MARKS = frozenset("\u0301\u0300\u0309\u0303\u0323")
+
+
+def _word_tones(word: str) -> frozenset[str]:
+    return frozenset(c for c in unicodedata.normalize("NFD", word) if c in _TONE_MARKS)
+
+
+def _strip_tones(word: str) -> str:
+    nfd = unicodedata.normalize("NFD", word)
+    stripped = "".join(c for c in nfd if c not in _TONE_MARKS)
+    return unicodedata.normalize("NFC", stripped)
+
+
+def _encode_char_stats(counts: Counter) -> tuple[int, int, bool]:
+    """Encode 27-char presence mask (1 CPython digit) and 6-bit unary counts for O(1) L1 bounds."""
+    mask = 0
+    bits = 0
+    exact = True
+    for ch, cnt in counts.items():
+        shift = _CHAR_SHIFT.get(ch)
+        if shift is None:
+            exact = False
+        else:
+            mask |= _CHAR_BITS[ch]
+            if cnt <= 6:
+                bits |= ((1 << cnt) - 1) << shift
+            else:
+                bits |= 0x3F << shift
+                exact = False
+    return mask, bits, exact
 
 
 class ExhaustedDict(dict):
@@ -59,6 +94,10 @@ class TargetForm:
     length: int
     trigrams: tuple[str, ...]
     character_counts: tuple[tuple[str, int], ...]
+    char_mask: int = 0
+    space_count: int = 0
+    count_bits: int = 0
+    count_bits_exact: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,14 +124,15 @@ def extract_trigrams(text: str) -> tuple[str, ...]:
 
 
 def partition_bounds(length: int, radius: int):
-    """Split a target into 2k+1 blocks; k OSA edits leave at least one intact.
+    """Split a target into at least 2k+1 blocks; k OSA edits leave at least one intact.
 
     A substitution/deletion affects one block, an insertion can split one,
     and a transposition across a boundary affects at most two. An intact
-    block shifts by at most k characters. This is a recall guarantee, unlike
-    choosing a fixed number of rare trigrams.
+    block shifts by at most k characters. Using 7 blocks for longer strings
+    at radius 2 preserves the 2k-delta+1 intact guarantee while letting
+    candidate_groups skip two dense prefix/suffix blocks (e.g. 'nguyen'/'dong').
     """
-    parts = 2 * radius + 1
+    parts = 7 if (radius == 2 and length >= 18) else 2 * radius + 1
     return tuple((length * i // parts, length * (i + 1) // parts)
                  for i in range(parts))
 
@@ -135,28 +175,64 @@ def candidate_groups(index, text: str, length: int, radius: int, fields):
     delta = abs(len(text) - length)
     if delta > radius:
         return ()
-    bucket = index.length_buckets.get(length, ())
-    if not bucket:
-        return ()
+    field_buckets = getattr(index, "field_length_buckets", None)
     needed = 2 * radius - delta + 1
-    groups, count = [], 0
+    parts = len(partition_bounds(length, radius))
+    partitions = index.partitions
+    if field_buckets is None:
+        bucket = index.length_buckets.get(length, ())
+        if not bucket:
+            return ()
+        groups, count = [], 0
+        for field in fields:
+            blocks = [[] for _ in range(parts)]
+            sizes = [0] * parts
+            for key in partition_keys(text, length, radius, field):
+                group = partitions.get(key, ())
+                if group:
+                    blocks[key[3]].append(group)
+                    sizes[key[3]] += len(group)
+            # Empty blocks also count toward the guarantee. Omitting them from
+            # selection would waste visits when few blocks match the query.
+            selected = sorted(range(parts), key=lambda block: (sizes[block], block))[:needed]
+            for block in sorted(selected):
+                count += sizes[block]
+                if count >= len(bucket):
+                    return (bucket,)
+                groups.extend(blocks[block])
+        return groups
+
+    groups = []
+    any_bucket = False
     for field in fields:
-        blocks = [[] for _ in range(2 * radius + 1)]
-        sizes = [0] * len(blocks)
+        field_bucket = field_buckets.get((field, length), ())
+        if not field_bucket:
+            continue
+        any_bucket = True
+        blocks = [[] for _ in range(parts)]
+        sizes = [0] * parts
         for key in partition_keys(text, length, radius, field):
-            group = index.partitions.get(key, ())
+            group = partitions.get(key, ())
             if group:
-                blocks[key[3]].append(group)
-                sizes[key[3]] += len(group)
-        # Empty blocks also count toward the guarantee. Omitting them from
-        # selection would waste visits when few blocks match the query.
-        selected = sorted(range(len(blocks)), key=lambda block: (sizes[block], block))[:needed]
+                blk = key[3]
+                blocks[blk].append(group)
+                sizes[blk] += len(group)
+        selected = sorted(range(parts), key=lambda block: (sizes[block], block))[:needed]
+        field_count = 0
+        field_groups = []
+        bucket_len = len(field_bucket)
+        use_bucket = False
         for block in sorted(selected):
-            count += sizes[block]
-            if count >= len(bucket):
-                return (bucket,)
-            groups.extend(blocks[block])
-    return groups
+            field_count += sizes[block]
+            if field_count >= bucket_len:
+                use_bucket = True
+                break
+            field_groups.extend(blocks[block])
+        if use_bucket:
+            groups.append(field_bucket)
+        else:
+            groups.extend(field_groups)
+    return groups if any_bucket else ()
 
 
 def _passes_positional_bound(
@@ -177,29 +253,39 @@ def _passes_positional_bound(
     # Here delta is target length minus query length (opposite to partition_keys).
     # Shifting an untouched gram by d costs at least abs(d) + abs(-delta-d)
     # indels across its prefix and suffix. Damaged grams are covered below.
-    slack = (radius - abs(delta)) // 2
-    min_shift = min(0, -delta) - slack
-    max_shift = max(0, -delta) + slack
+    slack = (radius - (delta if delta >= 0 else -delta)) >> 1
+    neg_delta = -delta
+    min_shift = (0 if neg_delta > 0 else neg_delta) - slack
+    max_shift = (neg_delta if neg_delta > 0 else 0) + slack
+    hi_bias = max_shift + size
+    max_missing = (size + 1) * radius
+    find = text.find
     missing = []
+    append = missing.append
     for offset, gram in enumerate(grams):
-        if text.find(gram, max(0, offset + min_shift), offset + max_shift + size) < 0:
-            missing.append(offset)
-            if len(missing) > (size + 1) * radius:
+        lo = offset + min_shift
+        if lo < 0:
+            lo = 0
+        if find(gram, lo, offset + hi_bias) < 0:
+            append(offset)
+            if len(missing) > max_missing:
                 return False
     if not missing:
         return True
-    widths = (size if delta > 0 else size - 1,) * abs(delta)
-    widths += (size,) * (required_changes - abs(delta))
+    abs_delta = delta if delta >= 0 else -delta
+    widths = (size if delta > 0 else size - 1,) * abs_delta
+    widths += (size,) * (required_changes - abs_delta)
     widths += (size + 1,) * (radius - required_changes)
+    m_len = len(missing)
     for order in (widths, widths[::-1]):
         position = 0
         for width in order:
             # Greedily start each footprint at the first uncovered position.
             # Moving it left cannot cover any additional missing occurrence.
             end = missing[position] + width
-            while position < len(missing) and missing[position] < end:
+            while position < m_len and missing[position] < end:
                 position += 1
-            if position == len(missing):
+            if position == m_len:
                 return True
     return False
 
@@ -227,6 +313,7 @@ class ApproximateIndex:
         forms: list[TargetForm] = []
         postings: dict[str, list[TargetForm]] = {}
         length_buckets: dict[int, list[TargetForm]] = {}
+        field_length_buckets: dict[tuple[str, int], list[TargetForm]] = {}
         short_name_forms: list[TargetForm] = []
         # A numeric name is eligible only with its original number tokens.
         # Keep those and short province transpositions out of ordinary buckets.
@@ -249,13 +336,19 @@ class ApproximateIndex:
                         continue
                     signature = ("short_province",)
                 grams = extract_trigrams(text)
-                form = TargetForm(len(forms), entry, kind, text, len(text), grams,
-                                  tuple(Counter(text).items()))
+                counts = Counter(text)
+                char_mask, count_bits, count_bits_exact = _encode_char_stats(counts)
+                form = TargetForm(
+                    len(forms), entry, kind, text, len(text), grams,
+                    tuple(counts.items()), char_mask, counts.get(" ", 0),
+                    count_bits, count_bits_exact,
+                )
                 forms.append(form)
                 if signature:
                     guarded.setdefault(signature, []).append(form)
                     continue
                 length_buckets.setdefault(form.length, []).append(form)
+                field_length_buckets.setdefault((entry.field, form.length), []).append(form)
                 if form.length <= 7:
                     short_name_forms.append(form)
                 for gram in set(grams):
@@ -279,6 +372,9 @@ class ApproximateIndex:
         self._length_buckets: dict[int, tuple[TargetForm, ...]] = {
             k: tuple(v) for k, v in length_buckets.items()
         }
+        self._field_length_buckets: dict[tuple[str, int], tuple[TargetForm, ...]] = {
+            k: tuple(v) for k, v in field_length_buckets.items()
+        }
         self._short_name_forms: tuple[TargetForm, ...] = tuple(short_name_forms)
         self.max_length = max((f.length for f in forms), default=0)
         self._gram_frequency: dict[str, int] = {
@@ -300,6 +396,10 @@ class ApproximateIndex:
     @property
     def length_buckets(self) -> dict[int, tuple[TargetForm, ...]]:
         return self._length_buckets
+
+    @property
+    def field_length_buckets(self) -> dict[tuple[str, int], tuple[TargetForm, ...]]:
+        return self._field_length_buckets
 
 
 def is_house_number_token(tok: Token) -> bool:
@@ -355,6 +455,32 @@ def infer_components(address, tokens, index, catalog, compact=None):
             return cache[left, right]
         words = folded[left:right]
         ranks = {e.field: 4 for e in catalog.lookup_body_folded(words)}
+        if not ranks:
+            # Recognize explicit separated or joined administrative markers so
+            # comma-less inputs with markers (e.g. "Phường Cam Đường Lào Cai",
+            # "PBình Phước Tỉnh Đồng Nai") can locate clean component cuts.
+            for body_idx in (left + 1, left + 2):
+                if body_idx >= right:
+                    break
+                for field in ("street", "ward", "province"):
+                    marker = find_preceding_marker(tokens, body_idx, field, address)
+                    if marker is not None and marker[0] == tokens[left].start:
+                        for entry in catalog.lookup_body_folded(folded[body_idx:right]):
+                            if entry.field == field and accepts_marker(entry, folded[left]):
+                                ranks[field] = 4
+            if not ranks:
+                for pos in (left, left + 1):
+                    if pos >= right or folded[pos][:1] not in JOINED_MARKER_PATTERNS:
+                        continue
+                    for jm in joined_markers(tokens, pos, address, catalog=catalog):
+                        if jm.start != tokens[left].start:
+                            continue
+                        if len(jm.folded[-1]) == 1 and not jm.body.text[0].isupper():
+                            continue
+                        body_words = (jm.body.folded, *folded[pos + 1:right])
+                        for entry in catalog.lookup_body_folded(body_words):
+                            if entry.field == jm.field and accepts_marker(entry, jm.word):
+                                ranks[jm.field] = 4
         if not ranks and compact is not None and len(words) == 1:
             # Use the index only to propose boundaries. Actual compact
             # verification (including accents and budgets) runs as usual.
@@ -379,6 +505,11 @@ def infer_components(address, tokens, index, catalog, compact=None):
         return ranks
 
     lengths = {size for size in catalog.token_lengths if 1 <= size <= 8}
+    for size in list(lengths):
+        if size + 1 <= 10:
+            lengths.add(size + 1)
+        if size + 2 <= 10:
+            lengths.add(size + 2)
     if compact is not None:
         lengths.add(1)
     best, cuts, owners = -1, None, ()
@@ -419,7 +550,8 @@ def infer_components(address, tokens, index, catalog, compact=None):
         if fixed and left < fixed < right:
             continue
         if (catalog.lookup_exact(tuple(t.nfc for t in tokens[left:right]))
-                or (fixed and catalog.lookup_body_folded(folded[left:right]))):
+                or (fixed and (catalog.lookup_body_folded(folded[left:right])
+                               or (best < 10 and choices(left, right))))):
             return address, {}
     for pos in cuts:
         if pos == fixed:
@@ -452,7 +584,7 @@ def name_start(tokens, left, right):
             if pos+2 >= right or not HOUSE_NUMBER.fullmatch(tokens[pos+2].folded):
                 break
             pos += 3
-        elif word in ("hem", "ngo", "ngach", "kiet", "tang", "so") and HOUSE_NUMBER.fullmatch(tokens[pos+1].folded):
+        elif word in ("hem", "ngo", "ngach", "kiet", "tang", "so", "ap", "kp") and HOUSE_NUMBER.fullmatch(tokens[pos+1].folded):
             if word == "so" and pos > left and tokens[left].folded != "tang":
                 break  # "12A Số 8" contains a street named Số 8.
             pos += 2
@@ -565,12 +697,16 @@ def extract_spans(
             if {"street"} in owners and {"ward"} in owners:
                 add_span(tokens[initial].start, (tokens[initial],), "province", None, None)
         if initial in markers and group_end - initial >= 2:
-            # A marker can itself be the first word of a name (Phố Hiến).
+            # A marker can itself be the first word of a name (Phố Hiến, Xã Đàn).
             # A detached X before a number can also be the tail of ĐX.
             lead = tokens[initial]
-            if lead.folded == "pho" or (initial > group_start and lead.folded == "x"
-                                       and tokens[initial+1].folded.isdigit()):
-                add_span(lead.start, tuple(tokens[initial:group_end]), inferred_owner, None, None)
+            if lead.folded == "pho" or (initial > group_start and (
+                    lead.folded in ("xa", "phuong")
+                    or (lead.folded == "x" and tokens[initial+1].folded.isdigit()))):
+                stop = min((m for m in markers if m > initial), default=group_end)
+                add_span(lead.start, tuple(tokens[initial:stop]), inferred_owner, None, None)
+                if stop < group_end:
+                    add_span(lead.start, tuple(tokens[initial:group_end]), inferred_owner, None, None)
         # Keep the outer reading for Phố in "Phường Phố Hiến" or
         # Dương in "An Dương Vương".
         if initial < group_end and markers and (inferred_owner or any(i > initial for i in markers)):
@@ -693,6 +829,8 @@ def recover_fuzzy_candidates(
     retrieved_fuzzy: list[Candidate] = []
     verified_fuzzy: list[Candidate] = []
     verify_cache: dict[tuple[str, str, int], int] = {}
+    max_postings = config.max_postings
+    use_fast_bits = hasattr(approx_index, "field_length_buckets")
 
     for span in spans:
         span_folded = span.folded_text
@@ -712,43 +850,120 @@ def recover_fuzzy_candidates(
         # An intact partition is guaranteed for every form within the OSA
         # radius. Count every posting visited, including repeated form IDs;
         # inspect each distinct form only once before shortlisting.
-        span_grams = set(extract_trigrams(span_folded))
+        span_grams: set[str] | None = None
         observed_counts = Counter(span_folded)
+        span_mask, span_count_bits, span_bits_exact = _encode_char_stats(observed_counts)
         form_gram_hits: dict[TargetForm, int] = {}
         radius = min(config.max_edits, 1 if span_len < 9 or signature else 2)
-        seen_forms = set()
-        fields = (span.field_hint,) if span.field_hint else ("street", "ward", "province")
+        field_hint = span.field_hint
+        marker_word = span.marker_word
+        span_joined = span.joined
+        fields = (field_hint,) if field_hint else ("street", "ward", "province")
         lengths = (span_len,) if signature else range(max(5, span_len - radius), span_len + radius + 1)
         for length in lengths:
             allowed = min(radius, 1 if length < 9 else 2)
-            if abs(length - span_len) > allowed:
+            delta = length - span_len
+            abs_delta = -delta if delta < 0 else delta
+            if abs_delta > allowed:
                 continue
             groups = (guarded,) if signature else candidate_groups(approx_index, span_folded, length, allowed, fields)
+            if not groups:
+                continue
+            max_l1 = 2 * allowed - abs_delta
+            need_dedup = len(groups) > 1 or bool(signature)
+            seen_forms = set() if need_dedup else None
             for group in groups:
-                for tf in group:
-                    if postings_count >= config.max_postings:
-                        postings_exhausted = True
-                        exhausted_fields.update(fields)
-                        break
-                    postings_count += 1
-                    if tf.form_id in seen_forms:
-                        continue
-                    seen_forms.add(tf.form_id)
-                    if signature:
-                        if abs(tf.length - span_len) > 1:
+                group_len = len(group)
+                if not group_len:
+                    continue
+                remaining = max_postings - postings_count
+                if remaining <= 0:
+                    postings_exhausted = True
+                    exhausted_fields.update(fields)
+                    break
+                if group_len > remaining:
+                    chunk = group[:remaining] if isinstance(group, tuple) else islice(group, remaining)
+                    postings_count = max_postings
+                    exhausted_here = True
+                else:
+                    chunk = group
+                    postings_count += group_len
+                    exhausted_here = False
+
+                if use_fast_bits and not signature:
+                    if not need_dedup:
+                        for tf in chunk:
+                            if (span_mask ^ tf.char_mask).bit_count() > max_l1:
+                                continue
+                            l1 = (span_count_bits ^ tf.count_bits).bit_count()
+                            if l1 > max_l1:
+                                continue
+                            if ((field_hint is not None and tf.entry.field != field_hint)
+                                    or (span_joined and tf.entry.has_prefix and tf.form_type != "body")
+                                    or (marker_word is not None and not accepts_marker(tf.entry, marker_word))):
+                                continue
+                            if span_bits_exact and tf.count_bits_exact:
+                                req = (l1 + abs_delta) >> 1
+                                if not (_passes_positional_bound(span_folded, tf.trigrams, 3, delta, allowed, req)
+                                        and _passes_positional_bound(span_folded, tf.folded_text, 1, delta, allowed, req)):
+                                    continue
+                            elif not passes_edit_bounds(span_folded, observed_counts, tf, allowed):
+                                continue
+                            if span_grams is None:
+                                span_grams = set(extract_trigrams(span_folded))
+                            form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                    else:
+                        seen_add = seen_forms.add
+                        for tf in chunk:
+                            if (span_mask ^ tf.char_mask).bit_count() > max_l1:
+                                continue
+                            l1 = (span_count_bits ^ tf.count_bits).bit_count()
+                            if l1 > max_l1:
+                                continue
+                            fid = tf.form_id
+                            if fid in seen_forms:
+                                continue
+                            seen_add(fid)
+                            if ((field_hint is not None and tf.entry.field != field_hint)
+                                    or (span_joined and tf.entry.has_prefix and tf.form_type != "body")
+                                    or (marker_word is not None and not accepts_marker(tf.entry, marker_word))):
+                                continue
+                            if span_bits_exact and tf.count_bits_exact:
+                                req = (l1 + abs_delta) >> 1
+                                if not (_passes_positional_bound(span_folded, tf.trigrams, 3, delta, allowed, req)
+                                        and _passes_positional_bound(span_folded, tf.folded_text, 1, delta, allowed, req)):
+                                    continue
+                            elif not passes_edit_bounds(span_folded, observed_counts, tf, allowed):
+                                continue
+                            if span_grams is None:
+                                span_grams = set(extract_trigrams(span_folded))
+                            form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                else:
+                    for tf in chunk:
+                        if seen_forms is not None:
+                            if tf.form_id in seen_forms:
+                                continue
+                            seen_forms.add(tf.form_id)
+                        if signature:
+                            if abs(tf.length - span_len) > 1:
+                                continue
+                            if (sum(c.isalpha() for c in tf.folded_text) < 4
+                                    and tf.folded_text not in adjacent_swaps(span_folded)
+                                    and not (tf.entry.field == "street" and tf.entry.body_nfc_tokens[0].startswith("đ")
+                                             and tf.folded_text == "d" + span_folded)):
+                                continue
+                        if ((field_hint is not None and tf.entry.field != field_hint)
+                                or (span_joined and tf.entry.has_prefix and tf.form_type != "body")
+                                or not accepts_marker(tf.entry, marker_word)
+                                or not passes_edit_bounds(span_folded, observed_counts, tf, allowed)):
                             continue
-                        if (sum(c.isalpha() for c in tf.folded_text) < 4
-                                and tf.folded_text not in adjacent_swaps(span_folded)
-                                and not (tf.entry.field == "street" and tf.entry.body_nfc_tokens[0].startswith("đ")
-                                         and tf.folded_text == "d" + span_folded)):
-                            continue
-                    if ((span.field_hint is not None and tf.entry.field != span.field_hint)
-                            or (span.joined and tf.entry.has_prefix and tf.form_type != "body")
-                            or not accepts_marker(tf.entry, span.marker_word)
-                            or not passes_edit_bounds(span_folded, observed_counts, tf, allowed)):
-                        continue
-                    form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
-                if postings_exhausted:
+                        if span_grams is None:
+                            span_grams = set(extract_trigrams(span_folded))
+                        form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+
+                if exhausted_here:
+                    postings_exhausted = True
+                    exhausted_fields.update(fields)
                     break
             if postings_exhausted:
                 break
@@ -848,6 +1063,66 @@ def recover_fuzzy_candidates(
                         break
                 if closer_split or verifications_exhausted:
                     continue
+                # Guard against fuzzy hallucinations when explicit Vietnamese
+                # diacritics contradict the target or two edits rewrite one
+                # short word (<= 3 chars). Words typed without diacritics are
+                # compared folded so omitted accents on a typo word still pass.
+                observed = " ".join(word.nfc for word in span.words)
+                target_nfc_tokens = (
+                    form.entry.nfc_tokens if form.form_type == "full"
+                    else form.entry.body_nfc_tokens
+                )
+                target = " ".join(target_nfc_tokens)
+                accent_bonus = False
+                if observed != span_folded and target != form.folded_text:
+                    target_folded_tokens = (
+                        form.entry.folded_tokens if form.form_type == "full"
+                        else form.entry.body_folded_tokens
+                    )
+                    if len(span.words) == len(target_nfc_tokens):
+                        if dist == 2:
+                            diffs = [
+                                (w, tf_w)
+                                for w, tf_w in zip(span.words, target_folded_tokens)
+                                if w.folded != tf_w
+                            ]
+                            if (len(diffs) == 1
+                                    and diffs[0][0].nfc != diffs[0][0].folded
+                                    and min(len(diffs[0][0].folded), len(diffs[0][1])) <= 3):
+                                continue
+                        obs_parts = []
+                        tgt_parts = []
+                        for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens):
+                            if w.nfc == w.folded:
+                                obs_parts.append(w.folded)
+                                tgt_parts.append(tf_w)
+                            else:
+                                obs_tones = _word_tones(w.nfc)
+                                if not obs_tones:
+                                    obs_parts.append(w.nfc)
+                                    tgt_parts.append(_strip_tones(tn))
+                                elif w.folded != tf_w and obs_tones == _word_tones(tn):
+                                    # Same explicit tone on a differing syllable (e.g. vowel
+                                    # transposition after TY14 tone normalization: đọa vs đạo,
+                                    # thỷu vs thủy): keep vowel shapes/đ, allow carrier shift.
+                                    obs_parts.append(_strip_tones(w.nfc))
+                                    tgt_parts.append(_strip_tones(tn))
+                                else:
+                                    obs_parts.append(w.nfc)
+                                    tgt_parts.append(tn)
+                        eff_obs = " ".join(obs_parts)
+                        eff_tgt = " ".join(tgt_parts)
+                    else:
+                        eff_obs, eff_tgt = observed, target
+                    nfc_limit = 1 if dist == 1 else dist + 1
+                    nfc_dist = thresholded_osa_distance(eff_obs, eff_tgt, nfc_limit)
+                    if (dist == 1 and nfc_dist >= 2) or nfc_dist >= dist + 2:
+                        continue
+                    if dist == 1 and cand_count > 1:
+                        accent_bonus = (
+                            (eff_obs == observed and eff_tgt == target)
+                            or thresholded_osa_distance(observed, target, 1) == 1
+                        )
                 has_marker = span.has_marker or (
                     form.form_type == "full" and form.entry.has_prefix
                 )
@@ -858,20 +1133,7 @@ def recover_fuzzy_candidates(
                 else:
                     base_score = 65.0 if has_marker else 50.0
 
-                score = base_score - dist * 10.0
-                # Accent-preserving one-edit evidence resolves folded collisions.
-                if dist == 1 and cand_count > 1:
-                    observed = " ".join(word.nfc for word in span.words)
-                    target = " ".join(form.entry.nfc_tokens if form.form_type == "full"
-                                      else form.entry.body_nfc_tokens)
-                    if observed != span_folded and target != form.folded_text:
-                        if verifications_count >= config.max_verifications:
-                            verifications_exhausted = True
-                            exhausted_fields.update(fields)
-                            break
-                        verifications_count += 1
-                        if thresholded_osa_distance(observed, target, 1) == 1:
-                            score += 1.0
+                score = base_score - dist * 10.0 + (1.0 if accent_bonus else 0.0)
                 reasons = (
                     "fuzzy_verified",
                     f"dist_{dist}",

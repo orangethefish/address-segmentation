@@ -195,6 +195,12 @@ class PreparedCatalog:
     def lookup_abbreviation_starts(self, length, initial):
         return self._lookup("abbr_starts", (length, initial))
 
+    def lookup_abbreviation_starts_2(self, length, prefix):
+        return tuple(
+            entry for entry in self.lookup_abbreviation_starts(length, prefix[:1])
+            if entry.body_folded_tokens and entry.body_folded_tokens[0].startswith(prefix)
+        )
+
     def abbreviation_lengths(self, initial):
         return self.store.get("abbr_lengths", initial, ())
 

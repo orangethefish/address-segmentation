@@ -21,8 +21,25 @@ API = '''    def __init__(
         list_ward: list[str],
         list_street: list[str],
     ):
+        def sanitize(items):
+            cleaned = []
+            seen = set()
+            for item in (items or ()):
+                if not isinstance(item, str) or not item.strip():
+                    continue
+                if not self.tokenize_label(item)[0]:
+                    continue
+                nfc = unicodedata.normalize("NFC", item)
+                if nfc in seen:
+                    continue
+                seen.add(nfc)
+                cleaned.append(item)
+            return cleaned
+
         self._matcher = self.AddressMatcher(
-            streets=list_street, wards=list_ward, provinces=list_province,
+            streets=sanitize(list_street),
+            wards=sanitize(list_ward),
+            provinces=sanitize(list_province),
         )
 
     def process(self, s: str):
