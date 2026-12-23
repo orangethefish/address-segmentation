@@ -111,7 +111,7 @@ Phạm vi này được thu hẹp bằng chênh lệch độ dài $\Delta = |Q|-
 * Quét chuỗi đầu vào $s$ để tạo danh sách `Token(text, nfc, folded, start, end)`.
 * Ánh xạ chính xác tọa độ `[start, end)` về chuỗi gốc ngay cả khi đầu vào ở dạng **NFD** (ký tự dấu tổ hợp đứng tách rời) hoặc khi `casefold()` làm thay đổi độ dài ký tự.
 * **Bảo toàn cụm số có dấu gạch chéo** qua quy tắc `[^\W_]+(?:/[^\W_]+)*`: các chuỗi như `56/33` hoặc `3/2` là một token duy nhất, ngăn chặn việc tên đường `"3/2"` khớp nhầm vào bên trong số nhà `"56/33"` hay `"53/2"`.
-* Nếu địa chỉ rỗng hoặc chỉ toàn dấu câu (`not tokens`), trả về ngay bộ ba rỗng (`None` $\to$ `""`).
+* Nếu địa chỉ rỗng hoặc chỉ toàn dấu câu (`not tokens`), trả về ngay bộ ba `None`.
 
 #### 2. Abstract Idea
 * **Source-Anchored Dual View:** Không chuẩn hóa toàn bộ chuỗi rồi mất dấu vị trí ký tự gốc. Mỗi token giữ đồng thời: bản gốc `text` kèm khoảng nửa mở `[start, end)` (để kiểm tra chồng lấn vùng chữ và nhận biết chữ in hoa như `HCM`), bản giữ dấu `nfc`, và bản mất dấu `folded`.
@@ -276,15 +276,14 @@ với $\text{base\_score} = 70.0\ (+5.0 \text{ nếu có tiền tố sẵn})$ ch
 
 ---
 
-### Công đoạn 6: Phục hồi Bộ gõ Tiếng Việt & Chốt chặn Mâu thuẫn Thanh điệu
-> Mã nguồn: [`TypingIndex`](Group_01/Group_01.py#L1499-L1517), [`decode_token`](Group_01/Group_01.py#L1454-L1467), [`compatible`](Group_01/Group_01.py#L1470-L1482), [`preserves_compact_accents`](Group_01/Group_01.py#L1485-L1497), [`recover_typing`](Group_01/Group_01.py#L1519-L1579), [`contradicts_tone`](Group_01/Group_01.py#L1582-L1607).
+### Công đoạn 6: Phục hồi Bộ gõ Tiếng Việt
+> Mã nguồn: [`TypingIndex`](Group_01/Group_01.py#L1499-L1517), [`decode_token`](Group_01/Group_01.py#L1454-L1467), [`compatible`](Group_01/Group_01.py#L1470-L1482), [`preserves_compact_accents`](Group_01/Group_01.py#L1485-L1497), [`recover_typing`](Group_01/Group_01.py#L1519-L1579).
 
 #### 1. Để làm gì & Có tác dụng gì
-Sử dụng phần ngân sách còn lại sau Công đoạn 5 để giải quyết 3 hiện tượng đặc thù tiếng Việt:
+Sử dụng phần ngân sách còn lại sau Công đoạn 5 để giải quyết 2 hiện tượng đặc thù tiếng Việt:
 
 1. **Khôi phục dính/tách khoảng trắng (`compact`):** Ghép liền các token trong span để tra `TypingIndex.compact` (ví dụ `"BenThanh"`, `"Ho ChiMinh"`), nhưng **cấm mâu thuẫn dấu** qua `preserves_compact_accents`. Nếu khớp đúng dấu hoàn toàn khi bỏ khoảng trắng, điểm đạt tới $95.0$ (có marker) / $85.0$ (không marker); nếu thiếu dấu đạt $60.0$ / $45.0$.
 2. **Giải mã Telex & VNI (`telex`, `vni`):** Xử lý lỗi gõ thô chưa bỏ dấu trên từng từ (`s,f,r,x,j` hoặc `1,2,3,4,5` cho 5 thanh điệu; `dd,aa,aw,ee,oo,ow,uw` hoặc `d9,a6,a8,e6,o6,o7,u7` cho mũ/móc/đ), ví dụ `"Beens Thanhf"` $\to$ `"Bến Thành"`, chấm $60.0$ / $45.0$.
-3. **Chốt chặn mâu thuẫn thanh (`contradicts_tone`):** Chạy hậu kiểm trên các ứng viên `fuzzy` ở Công đoạn 5. Ngăn không cho OSA xóa bừa ký tự thanh Telex/VNI như một lỗi gõ dư 1 chữ cái — ví dụ `"hoaf"` (chữ `"hòa"` gõ theo Telex) có $\text{OSA}(\text{"hoaf"}, \text{"hoa"}) = 1$, nhưng `contradicts_tone` phát hiện `'f'` ở cuối là dấu huyền hợp lệ trong Telex mâu thuẫn với thanh ngang của `"hoa"`, từ đó loại bỏ kết quả fuzzy sai.
 
 #### 2. Abstract Idea
 * **Candidate-Specific Linguistic Hypothesis & Non-Destructive Competition:** Không viết lại câu đầu vào một cách mù quáng trước khi tìm kiếm (vì dễ làm biến dạng từ ngoại lai hoặc tên viết tắt như `"UNIS Road"`), mà chỉ giải mã Telex/VNI dưới dạng giả thuyết cục bộ cho từng ứng viên, giữ cho chữ nguyên văn và chữ giải mã bộ gõ cạnh tranh công bằng.
@@ -377,7 +376,8 @@ $$
 > Mã nguồn: [`Solution.process`](Group_01/Group_01.py#L36-L38), phần grader [`Group_01.py#L1728-L1907`](Group_01/Group_01.py#L1728-L1907).
 
 #### Để làm gì & Có tác dụng gì
-* `Solution.process(s)` chuyển các giá trị `None` thành `""` để khớp đúng định dạng giao tiếp chấm bài của giảng viên (`{"street": ..., "ward": ..., "province": ...}`).
+* `Solution.process(s)` giữ nguyên `None` cho trường không tìm thấy, vì đáp án private ghi `null` và `None != ""`. Nếu một địa chỉ gây lỗi, hàm trả ba trường `None` thay vì làm dừng notebook.
+* Trường còn trống sau Công đoạn 7 được `guess_missing` (`address_segmentation/guess.py`) điền bằng tên gần giống nhất trong phần chữ chưa được giải thích, nếu độ giống (`difflib`) đạt ngưỡng `GUESS_FLOOR`. Trường đã có kết quả không bị thay đổi. Nếu sau tiền tố là một tên mà mọi từ đều có trong từ điển (`Phường Hà Giang`), đó là tên ngoài danh sách nên giữ `None`. Số tên so sánh bị chặn bởi `MAX_COMPARISONS`. Tỉnh viết tắt ở cuối địa chỉ (`tp hcm`, `thủ đô HN`, `ĐN`) được tra trong bảng `province_aliases`, sinh từ `list_province` lúc khởi tạo.
 * **Cells 5–6** trong notebook thực hiện quy trình kiểm thử chuẩn: tải `test.json`, `list_province.txt`, `list_ward.txt`, `list_street.txt`, khởi tạo `Solution(...)` duy nhất 1 lần, đo thời gian từng lần gọi `solution.process(address)` bằng `time.perf_counter_ns()`, chấm đối sánh chuỗi chính xác cho từng trường (`0..3` điểm/mẫu $\to$ quy đổi thang 10), thống kê `max_time_sec`, `avg_time_sec` và xuất báo cáo Excel `Group_01.xlsx`.
 
 ---
@@ -392,6 +392,6 @@ $$
 | **3. Fast Path** | Tăng tốc tối đa cho địa chỉ sạch | Kiểm tra phủ khoảng toàn bộ từ chữ | Điều kiện phủ $\text{cov}(t.\text{start}) \ge t.\text{end}$ bằng sweep-line $O(|T| + |\mathcal{I}|)$ |
 | **4. Span Extraction** | Khoanh vùng đoạn lỗi & theo dõi tiền tố ngắn | Tách theo `,;\n` và marker; `suspicious` | Sinh giả thuyết theo ranh giới cú pháp, chặn bẫy tiền tố |
 | **5. Fuzzy Recovery** | Sửa lỗi chính tả, đảo chữ trong ngân sách giới hạn | `partitions` / `length_buckets` + 3-gram + OSA | Cận dưới đa tập $L_1$, vùng tác động vị trí, Banded OSA DP $O(n(2k+1))$ |
-| **6. Typing Recovery** | Sửa dính chữ & gõ thô Telex/VNI; chặn xóa nhầm thanh | `compact`, `telex`/`vni`, `contradicts_tone` | Khớp tập thanh điệu, đơn điệu mũ/móc, thứ tự bộ phận $\sqsubseteq$ |
+| **6. Typing Recovery** | Sửa dính chữ & gõ thô Telex/VNI | `compact`, `telex`/`vni` | Khớp tập thanh điệu, đơn điệu mũ/móc, thứ tự bộ phận $\sqsubseteq$ |
 | **7. Joint Selection** | Giải quyết tranh chấp giữa 3 trường & từ chối khi mơ hồ | Không gian bộ ba rời nhau + `ambiguity_margin` | Tập độc lập cực đại có trọng số & Max-Marginal Uniqueness $M_f(l)$ |
 | **8. Output & Eval** | Xuất chuẩn API v2 & thống kê điểm / độ trễ | `Solution.process`, `perf_counter_ns`, `Group_01.xlsx` | Đối sánh chính xác từng trường, tách riêng chi phí khởi tạo và truy vấn |

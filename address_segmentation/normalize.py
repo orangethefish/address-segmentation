@@ -246,6 +246,7 @@ def split_house_prefix(address, tokens, catalog):
 
 def address_view(address: str, catalog):
     """Separate components without changing label tokenization or source positions."""
+    address = address.replace("\u00d0", "Đ").replace("\u00f0", "đ")
     if "(" in address and address.count(",") >= 2:
         address = DELIVERY_NOTE.sub("", address)
     if "|" in address:

@@ -1,6 +1,7 @@
 """Measure the complete exported Solution.process call under the teacher's timer."""
 
 import argparse
+import json
 from math import ceil
 from pathlib import Path
 import random
@@ -8,6 +9,7 @@ import runpy
 from statistics import fmean
 from time import perf_counter_ns
 import tracemalloc
+import types
 
 from benchmarks.generate import generate_synthetic_cases, generate_synthetic_dictionaries
 from tools.datasets import EvaluationCase, canonical_json_hash, get_platform_metadata, sha256_file
@@ -93,9 +95,29 @@ def run_pass(solution_type, inventories, cases):
     }, predictions
 
 
+def load_solution_class(path):
+    """Load Solution from either a .ipynb submission (Cells 1-5) or a .py script."""
+    target = Path(path)
+    if target.suffix == ".ipynb":
+        notebook = json.loads(target.read_text(encoding="utf-8"))
+        cells = notebook.get("cells", [])
+        if len(cells) != 7 or any(cell.get("cell_type") != "code" for cell in cells):
+            raise ValueError(f"Expected 7 code cells in {target}, got {len(cells)}")
+        import sys
+        mod_name = f"_ipynb_solution_{target.stem}_{abs(hash(str(target.resolve())))}"
+        module = types.ModuleType(mod_name)
+        module.__file__ = str(target)
+        sys.modules[mod_name] = module
+        for index, cell in enumerate(cells[:5], 1):
+            source = "".join(cell.get("source", ()))
+            exec(compile(source, f"{target}#cell{index}", "exec"), module.__dict__)
+        return module.__dict__["Solution"]
+    return runpy.run_path(str(target))["Solution"]
+
+
 def benchmark(script, inventories, cases, metadata, passes=5):
     start = perf_counter_ns()
-    solution_type = runpy.run_path(str(script))["Solution"]
+    solution_type = load_solution_class(script)
     load_ns = perf_counter_ns() - start
     runs, predictions = [], None
     stable = True

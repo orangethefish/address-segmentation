@@ -8,6 +8,7 @@ import unicodedata
 import unittest
 
 from address_segmentation import AddressMatcher
+from address_segmentation.model import MatcherConfig
 from address_segmentation.normalize import tokenize
 from tools.build_submission import TEMPLATE, build_submission, code
 from tools.evaluate_teacher_v2 import compare_teacher_v2, load_teacher_v2, score_teacher_v2
@@ -72,7 +73,7 @@ class JoinedMarkerTests(unittest.TestCase):
                 self.assertEqual(winner["path"], path)
                 self.assertEqual(winner["span"], [0, len(address)])
                 self.assertEqual(winner["cost"], 1)
-        self.assertEqual(self.matcher.identify("PhườngAn Phuf"), result())
+        self.assertEqual(self.matcher.identify("PhườngAn Phuf"), result(ward="Phường An Phú"))
         self.assertEqual(
             self.matcher.identify("PhườngMinh Ahn Thành phốHuế"),
             result(ward="Phường Minh An", province="Thành phố Huế"),
@@ -180,11 +181,9 @@ class SubmissionTests(unittest.TestCase):
                  [case.address for case in public_cases] +
                  ["76 Pham V Chanh PCam L TPDa N", "76 PVC P CL TP DN"]),
             ):
-                matcher = AddressMatcher(**dictionaries)
+                matcher = AddressMatcher(**dictionaries, config=MatcherConfig(enable_guess=True))
                 params = [dictionaries[field] for field in ("provinces", "wards", "streets")]
-                test_data.append((params, [(address, {field: value or ""
-                                                    for field, value in matcher.identify(address).items()})
-                                           for address in addresses]))
+                test_data.append((params, [(address, matcher.identify(address)) for address in addresses]))
 
             solution = next(node for node in student.body if isinstance(node, ast.ClassDef))
             constructor = next(node for node in solution.body
@@ -215,7 +214,8 @@ for exported in (py_solution, module.Solution):
             assert result == reordered.process(address) == answer, (address, result, answer)
             result["province_normalized"] = None
             assert solution.process(address) == answer
-            assert empty.process(address) == dict(street="", ward="", province="")
+            assert empty.process(address) == dict(street=None, ward=None, province=None)
+        assert solution.process(None) == dict(street=None, ward=None, province=None)
         assert params == snapshot
 '''
             process = subprocess.run(

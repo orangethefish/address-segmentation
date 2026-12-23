@@ -23,7 +23,9 @@ class InputRecoveryTests(unittest.TestCase):
         expected = dict(street=street, ward=ward, province=province)
         result, trace = self.matcher.identify_with_trace(address)
         self.assertEqual(result, expected, address)
-        self.assertEqual(self.solution.process(address), {k: v or "" for k, v in expected.items()}, address)
+        # The submission also guesses, but only in fields the strict matcher leaves empty.
+        final = self.solution.process(address)
+        self.assertEqual({k: final[k] for k, v in expected.items() if v}, {k: v for k, v in expected.items() if v}, address)
         for key, limit in trace["budgets"]["limits"].items():
             self.assertLessEqual(trace["budgets"]["counts"][key], limit)
         return trace

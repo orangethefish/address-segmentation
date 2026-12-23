@@ -13,6 +13,7 @@ import json
 from math import ceil
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 from time import perf_counter_ns
@@ -21,8 +22,7 @@ from typing import Any
 
 from address_segmentation import AddressMatcher
 from benchmarks.generate import generate_synthetic_cases, generate_synthetic_dictionaries
-from Group_01.Group_01 import Solution
-from tools.benchmark_solution import stress_workload
+from tools.benchmark_solution import load_solution_class, stress_workload
 from tools.evaluate_teacher_v2 import load_teacher_v2
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,7 +43,7 @@ class CornerCase:
     kind: str      # BUG, SUSPECT, AMBIGUOUS
     dict_key: str
     address: str
-    expected: dict[str, str]
+    expected: dict[str, str | None]
     note: str
     root_cause: str
 
@@ -169,7 +169,7 @@ def build_corner_cases() -> list[CornerCase]:
             street: str, ward: str, prov: str, note: str, cause: str) -> None:
         cases.append(CornerCase(
             case_id=cid, category=cat, severity=sev, kind=kind, dict_key=dkey,
-            address=addr, expected={"street": street, "ward": ward, "province": prov},
+            address=addr, expected={"street": street or None, "ward": ward or None, "province": prov or None},
             note=note, root_cause=cause,
         ))
 
@@ -394,8 +394,8 @@ def build_corner_cases() -> list[CornerCase]:
         "approximate.py:342-352")
     add("MK13_joined_marker_abbrev_first_word", "Cat4_Markers_And_Embedded", "P1", "AMBIGUOUS", "public",
         "76 Pham V Chanh, PC L, TPD N",
-        "Phạm Viết Chánh", "", "",
-        "Three wards and two provinces share these initials. Preserve the unique street only.",
+        "Phạm Viết Chánh", "", "Đà Nẵng",
+        "Three wards share these initials. DN is Đà Nẵng or Đồng Nai, and only Đà Nẵng is a TP.",
         "select.py:select_candidates")
 
     # --- Cat 5: Delimiters, Slashes, Hyphens, Comma-Less & Invisible Unicode ---
@@ -651,7 +651,11 @@ def build_corner_cases() -> list[CornerCase]:
     return cases
 
 
-def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]]:
+def run_contract_checks(
+    public_inv: dict[str, list[str]],
+    solution_cls: type,
+    solution_path: Path,
+) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
 
     def rec(check_id: str, severity: str, status: str, detail: str, cause: str) -> None:
@@ -681,13 +685,13 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
     ]
     for cid, sev, p, w, s, msg in init_probes:
         try:
-            Solution(p, w, s)
+            solution_cls(p, w, s)
             rec(cid, sev, "PASS", msg + " -> survived", "catalog.py:133-148")
         except Exception as exc:
             rec(cid, sev, "CRASH", f"{msg} -> {type(exc).__name__}: {exc}", "catalog.py:133-148")
 
     # NFC vs NFD duplicate in same dictionary list
-    sol_nfc_nfd = Solution(["Hà Nội"], ["Bồ Đề"], ["Nguyễn Trãi", unicodedata.normalize("NFD", "Nguyễn Trãi")])
+    sol_nfc_nfd = solution_cls(["Hà Nội"], ["Bồ Đề"], ["Nguyễn Trãi", unicodedata.normalize("NFD", "Nguyễn Trãi")])
     res_dup = sol_nfc_nfd.process("123 Nguyễn Trãi, Phường Bồ Đề, Hà Nội")
     if res_dup["street"] != "Nguyễn Trãi":
         rec("INIT05_nfc_nfd_duplicate_self_tie", "P1", "BUG",
@@ -697,7 +701,7 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
         rec("INIT05_nfc_nfd_duplicate_self_tie", "P1", "PASS", "Survived NFC+NFD duplicate", "catalog.py:172")
 
     # Whitespace-padded label preserved verbatim
-    sol_ws = Solution([" Hà Nội "], ["Bồ Đề"], ["Lê Duẩn"])
+    sol_ws = solution_cls([" Hà Nội "], ["Bồ Đề"], ["Lê Duẩn"])
     res_ws = sol_ws.process("123 Lê Duẩn, Phường Bồ Đề, Hà Nội")
     if res_ws["province"] == " Hà Nội ":
         rec("INIT06_whitespace_padded_label", "P2", "SUSPECT",
@@ -705,7 +709,7 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
             "catalog.py:189")
 
     # 2. Solution.process(s) robustness & contract checks
-    sol = Solution(public_inv["province"], public_inv["ward"], public_inv["street"])
+    sol = solution_cls(public_inv["province"], public_inv["ward"], public_inv["street"])
     for cid, bad_input in [
         ("PROC01_none_input", None),
         ("PROC02_int_input", 12345),
@@ -724,7 +728,7 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
     ]:
         try:
             out = sol.process(s_input)
-            ok_keys = set(out.keys()) == {"province", "ward", "street"} and all(isinstance(v, str) for v in out.values())
+            ok_keys = set(out.keys()) == {"province", "ward", "street"} and all(v is None or isinstance(v, str) for v in out.values())
             rec(cid, "P1", "PASS" if ok_keys else "BUG", f"process({s_input!r}) -> {out}", "tools/build_submission.py:28-30")
         except Exception as exc:
             rec(cid, "P0", "CRASH", f"process({s_input!r}) crashed: {type(exc).__name__}: {exc}", "matcher.py")
@@ -739,13 +743,15 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
     else:
         rec("PROC07_return_dict_mutation", "P0", "PASS", "Fresh dict returned on every call", "matcher.py:274")
 
-    # Empty string vs None policy risk
-    rec("PROC08_empty_vs_none_contract", "P1", "SUSPECT",
-        "Solution.process() converts None -> '' (build_submission.py:30). If private grader expects None/null for missing fields, every missing field scores 0.",
-        "tools/build_submission.py:30")
+    # The private answers store null for a missing field, and None != ""
+    missing = sol.process("")
+    rec("PROC08_missing_is_none_contract", "P0",
+        "PASS" if missing == dict.fromkeys(("street", "ward", "province")) else "BUG",
+        f"Missing fields must be None: {missing}", "tools/build_submission.py")
 
     # 3. Notebook & standalone .py structure + isolated parity
-    nb = json.loads(GROUP_NB.read_text(encoding="utf-8"))
+    nb_path = solution_path if solution_path.suffix == ".ipynb" else GROUP_NB
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
     tmpl = json.loads(TEMPLATE_NB.read_text(encoding="utf-8"))
     cells = nb["cells"]
     nb_issues = []
@@ -786,7 +792,7 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
         "addrs": ["Đường Phạm Viết Chánh, Phường Cẩm Lệ, Thành phố Đà Nẵng", "74/59 B ÂuCơ, Phường Hồng Hà, Thành phố Hà Nội", ""],
     })
     proc = subprocess.run(
-        [sys.executable, "-I", "-S", "-c", parity_driver, str(GROUP_PY), str(GROUP_NB)],
+        [sys.executable, "-I", "-S", "-c", parity_driver, str(GROUP_PY.resolve()), str(nb_path.resolve())],
         cwd="/tmp", input=payload, text=True, capture_output=True, check=False,
     )
     rec("NB02_isolated_py_ipynb_parity", "P0", "PASS" if proc.returncode == 0 else "BUG",
@@ -805,11 +811,12 @@ def run_contract_checks(public_inv: dict[str, list[str]]) -> list[dict[str, Any]
 def evaluate_corner_cases(
     cases: list[CornerCase],
     dicts: dict[str, dict[str, list[str]]],
+    solution_cls: type,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
-    solutions: dict[str, Solution] = {}
+    solutions: dict[str, Any] = {}
     matchers: dict[str, AddressMatcher] = {}
     for key, d in dicts.items():
-        solutions[key] = Solution(d["province"], d["ward"], d["street"])
+        solutions[key] = solution_cls(d["province"], d["ward"], d["street"])
         matchers[key] = AddressMatcher(streets=d["street"], wards=d["ward"], provinces=d["province"])
 
     results: list[dict[str, Any]] = []
@@ -851,13 +858,16 @@ def evaluate_corner_cases(
 def run_public_perturbations(
     public_inv: dict[str, list[str]],
     public_rows: list[dict[str, Any]],
+    solution_cls: type,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    sol = Solution(public_inv["province"], public_inv["ward"], public_inv["street"])
+    sol = solution_cls(public_inv["province"], public_inv["ward"], public_inv["street"])
     rng = random.Random(42)
 
     def drop_component(addr: str, target: str) -> str:
         parts = [p.strip() for p in addr.split(",")]
-        kept = [p for p in parts if target.lower() not in p.lower()]
+        if len(parts) >= 3 and target.lower() in parts[-2].lower():
+            return ", ".join(parts[:-2] + [parts[-1]])
+        kept = [p for p in parts[:-1] if target.lower() not in p.lower()] + parts[-1:]
         return ", ".join(kept) if len(kept) < len(parts) else addr
 
     def replace_ward_with_unlisted(addr: str, idx: int) -> str:
@@ -878,26 +888,30 @@ def run_public_perturbations(
     def telex_word(word: str, mid: bool) -> str:
         tones = {"\u0301": "s", "\u0300": "f", "\u0309": "r", "\u0303": "x", "\u0323": "j"}
         shapes = {"\u0302": None, "\u0306": "w", "\u031b": "w"}
-        nfd = unicodedata.normalize("NFD", word)
-        out: list[str] = []
-        tone_ch = ""
-        for ch in nfd:
-            if ch in tones:
-                tone_ch = tones[ch]
-            elif ch in shapes:
-                if shapes[ch]:
-                    out.append(shapes[ch])
-                elif out:
-                    out.append(out[-1].lower())
-            elif ch in ("đ", "Đ"):
-                out.append("dd" if ch == "đ" else "Dd")
-            else:
-                out.append(ch)
-        if not tone_ch:
-            return "".join(out)
-        if mid and len(out) >= 3:
-            return "".join(out[:-1]) + tone_ch + out[-1]
-        return "".join(out) + tone_ch
+
+        def encode_alpha(token: str) -> str:
+            nfd = unicodedata.normalize("NFD", token)
+            out: list[str] = []
+            tone_ch = ""
+            for ch in nfd:
+                if ch in tones:
+                    tone_ch = tones[ch]
+                elif ch in shapes:
+                    if shapes[ch]:
+                        out.append(shapes[ch])
+                    elif out:
+                        out.append(out[-1].lower())
+                elif ch in ("đ", "Đ"):
+                    out.append("dd" if ch == "đ" else "Dd")
+                else:
+                    out.append(ch)
+            if not tone_ch:
+                return "".join(out)
+            if mid and len(out) >= 3:
+                return "".join(out[:-1]) + tone_ch + out[-1]
+            return "".join(out) + tone_ch
+
+        return re.sub(r"[^\W\d_]+", lambda m: encode_alpha(m[0]), word)
 
     def telex_addr(addr: str, mid: bool) -> str:
         return " ".join(telex_word(tok, mid) if any(c.isalpha() for c in tok) else tok for tok in addr.split(" "))
@@ -910,16 +924,16 @@ def run_public_perturbations(
          lambda r: dict(r["result"])),
         ("missing_street_removed",
          lambda idx, r: f"Phường {r['result']['ward']}, Tỉnh {r['result']['province']}",
-         lambda r: {"street": "", "ward": r["result"]["ward"], "province": r["result"]["province"]}),
+         lambda r: {"street": None, "ward": r["result"]["ward"], "province": r["result"]["province"]}),
         ("missing_ward_removed",
          lambda idx, r: drop_component(r["address"], r["result"]["ward"]),
-         lambda r: {"street": r["result"]["street"], "ward": "", "province": r["result"]["province"]}),
+         lambda r: {"street": r["result"]["street"], "ward": None, "province": r["result"]["province"]}),
         ("missing_ward_unlisted_replaced",
          lambda idx, r: replace_ward_with_unlisted(r["address"], idx),
-         lambda r: {"street": r["result"]["street"], "ward": "", "province": r["result"]["province"]}),
+         lambda r: {"street": r["result"]["street"], "ward": None, "province": r["result"]["province"]}),
         ("missing_province_removed",
          lambda idx, r: f"Đường {r['result']['street']}, Phường {r['result']['ward']}",
-         lambda r: {"street": r["result"]["street"], "ward": r["result"]["ward"], "province": ""}),
+         lambda r: {"street": r["result"]["street"], "ward": r["result"]["ward"], "province": None}),
         ("alley_12A_plus_street_typo",
          lambda idx, r: add_alley_and_street_typo(r["address"], r),
          lambda r: dict(r["result"])),
@@ -976,9 +990,9 @@ def run_public_perturbations(
                     correct_fields += 1
                 else:
                     row_ok = False
-                    if exp[f] == "" and got[f] != "":
+                    if exp[f] is None and got[f] is not None:
                         false_non_empty += 1
-                    elif exp[f] != "" and got[f] == "":
+                    elif exp[f] is not None and got[f] is None:
                         missed += 1
                     else:
                         wrong_label += 1
@@ -1010,6 +1024,7 @@ def run_public_perturbations(
 def run_latency_workloads(
     public_inv: dict[str, list[str]],
     public_rows: list[dict[str, Any]],
+    solution_cls: type,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, list[str]]]]:
     all_timings: list[dict[str, Any]] = []
     workload_meta: dict[str, dict[str, Any]] = {}
@@ -1017,7 +1032,7 @@ def run_latency_workloads(
 
     # 1. Public (200 x 3 passes = 600 calls)
     t_init0 = perf_counter_ns()
-    sol_pub = Solution(public_inv["province"], public_inv["ward"], public_inv["street"])
+    sol_pub = solution_cls(public_inv["province"], public_inv["ward"], public_inv["street"])
     pub_init_ms = (perf_counter_ns() - t_init0) / 1_000_000.0
     for p in range(3):
         for idx, row in enumerate(public_rows):
@@ -1043,7 +1058,7 @@ def run_latency_workloads(
     scale_cases = generate_synthetic_cases(200, plural_scale, rng)
 
     t_init0 = perf_counter_ns()
-    sol_scale = Solution(scale_inv["province"], scale_inv["ward"], scale_inv["street"])
+    sol_scale = solution_cls(scale_inv["province"], scale_inv["ward"], scale_inv["street"])
     scale_init_ms = (perf_counter_ns() - t_init0) / 1_000_000.0
     for idx, sc in enumerate(scale_cases):
         addr = sc["address"]
@@ -1106,7 +1121,7 @@ def run_latency_workloads(
     noisy_inv, noisy_cases, _ = stress_workload("noisy")
     extra_dicts["noisy"] = noisy_inv
     t_init0 = perf_counter_ns()
-    sol_noisy = Solution(noisy_inv["province"], noisy_inv["ward"], noisy_inv["street"])
+    sol_noisy = solution_cls(noisy_inv["province"], noisy_inv["ward"], noisy_inv["street"])
     noisy_init_ms = (perf_counter_ns() - t_init0) / 1_000_000.0
     for idx, nc in enumerate(noisy_cases):
         t0 = perf_counter_ns()
@@ -1291,18 +1306,20 @@ def render_visualizations(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solution", type=Path, default=GROUP_NB)
     parser.add_argument("--output-dir", type=Path, default=ROOT / "reports" / "qa-release")
     args = parser.parse_args()
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
+    solution_cls = load_solution_class(args.solution)
     public_inv, public_rows = load_public_inventories()
     custom_dicts = build_custom_dictionaries(public_inv)
     corner_cases = build_corner_cases()
 
-    contract_findings = run_contract_checks(public_inv)
-    case_results, case_timings, case_counts = evaluate_corner_cases(corner_cases, custom_dicts)
-    pert_summaries, pert_timings = run_public_perturbations(public_inv, public_rows)
-    wl_meta, wl_timings, extra_dicts = run_latency_workloads(public_inv, public_rows)
+    contract_findings = run_contract_checks(public_inv, solution_cls, args.solution)
+    case_results, case_timings, case_counts = evaluate_corner_cases(corner_cases, custom_dicts, solution_cls)
+    pert_summaries, pert_timings = run_public_perturbations(public_inv, public_rows, solution_cls)
+    wl_meta, wl_timings, extra_dicts = run_latency_workloads(public_inv, public_rows, solution_cls)
 
     all_dicts = {**custom_dicts, **extra_dicts}
     all_timings = case_timings + pert_timings + wl_timings

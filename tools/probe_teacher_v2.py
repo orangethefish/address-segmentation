@@ -7,10 +7,9 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import runpy
 
 from address_segmentation.normalize import fold_accents
-from tools.benchmark_solution import MAX_LIMIT_NS, MEAN_LIMIT_NS, run_pass
+from tools.benchmark_solution import MAX_LIMIT_NS, MEAN_LIMIT_NS, load_solution_class, run_pass
 from tools.datasets import get_platform_metadata, sha256_file
 from tools.evaluate_teacher_v2 import compare_teacher_v2, load_teacher_v2, write_report
 from tools.sweep_recovery import encode_typing
@@ -161,14 +160,14 @@ def compare_groups(groups, report, baseline):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--solution", type=Path, default=Path("Group_01/Group_01.py"))
+    parser.add_argument("--solution", type=Path, default=Path("Group_01/Group_01.ipynb"))
     parser.add_argument("--output", type=Path, default=Path("reports/private-review/probes.json"))
     parser.add_argument("--baseline", type=Path, help="Previous probe JSON for the same inputs")
     parser.add_argument("--boundaries", action="store_true",
                         help="Run the extra separator, joined name and house number scenarios")
     args = parser.parse_args()
     inventories, cases, metadata = load_teacher_v2("teacher-info/v2_2_level_address")
-    solution = runpy.run_path(str(args.solution))["Solution"]
+    solution = load_solution_class(args.solution)
     results = {}
     print("scenario                  rows    street ward prov   correct    mean_ms max_ms")
     groups = boundary_groups(cases, inventories) if args.boundaries else build_groups(cases)

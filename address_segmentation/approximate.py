@@ -29,7 +29,6 @@ from collections import Counter
 from itertools import islice
 import re
 from typing import Any
-import unicodedata
 from address_segmentation.retrieve import (
     JOINED_MARKER_PATTERNS, MARKER_FIELD_BY_ENDING, accepts_marker, find_preceding_marker, joined_markers,
 )
@@ -44,17 +43,6 @@ COMPONENT_SEPARATOR = re.compile(r"[,;\n]")
 
 _CHAR_BITS = {c: 1 << i for i, c in enumerate(" abcdefghijklmnopqrstuvwxyz")}
 _CHAR_SHIFT = {c: i * 6 for i, c in enumerate(" abcdefghijklmnopqrstuvwxyz")}
-_TONE_MARKS = frozenset("\u0301\u0300\u0309\u0303\u0323")
-
-
-def _word_tones(word: str) -> frozenset[str]:
-    return frozenset(c for c in unicodedata.normalize("NFD", word) if c in _TONE_MARKS)
-
-
-def _strip_tones(word: str) -> str:
-    nfd = unicodedata.normalize("NFD", word)
-    stripped = "".join(c for c in nfd if c not in _TONE_MARKS)
-    return unicodedata.normalize("NFC", stripped)
 
 
 def _encode_char_stats(counts: Counter) -> tuple[int, int, bool]:
@@ -543,6 +531,10 @@ def infer_components(address, tokens, index, catalog, compact=None):
                             else:
                                 owners = tuple(x if x == y else None for x, y in zip(owners, (a, b, c)))
     if cuts is None:
+        return address, {}
+    # Two complete names explaining everything beat a split into damaged pieces.
+    if best < 12 and any(4 in choices(first, mid).values() and 4 in choices(mid, last).values()
+                         for mid in range(first + 1, last)):
         return address, {}
     # Protect a complete name spanning two proposed components. A fragment
     # like "An Bình" straddling "Chu Văn An" and "Bình Dương" is insufficient.
@@ -1063,66 +1055,23 @@ def recover_fuzzy_candidates(
                         break
                 if closer_split or verifications_exhausted:
                     continue
-                # Guard against fuzzy hallucinations when explicit Vietnamese
-                # diacritics contradict the target or two edits rewrite one
-                # short word (<= 3 chars). Words typed without diacritics are
-                # compared folded so omitted accents on a typo word still pass.
+                # Two edits inside one short accented word (<= 3 letters) rewrite it.
                 observed = " ".join(word.nfc for word in span.words)
-                target_nfc_tokens = (
-                    form.entry.nfc_tokens if form.form_type == "full"
-                    else form.entry.body_nfc_tokens
-                )
-                target = " ".join(target_nfc_tokens)
+                full = form.form_type == "full"
+                target_words = form.entry.nfc_tokens if full else form.entry.body_nfc_tokens
+                target = " ".join(target_words)
                 accent_bonus = False
                 if observed != span_folded and target != form.folded_text:
-                    target_folded_tokens = (
-                        form.entry.folded_tokens if form.form_type == "full"
-                        else form.entry.body_folded_tokens
-                    )
-                    if len(span.words) == len(target_nfc_tokens):
-                        if dist == 2:
-                            diffs = [
-                                (w, tf_w)
-                                for w, tf_w in zip(span.words, target_folded_tokens)
-                                if w.folded != tf_w
-                            ]
-                            if (len(diffs) == 1
-                                    and diffs[0][0].nfc != diffs[0][0].folded
-                                    and min(len(diffs[0][0].folded), len(diffs[0][1])) <= 3):
-                                continue
-                        obs_parts = []
-                        tgt_parts = []
-                        for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens):
-                            if w.nfc == w.folded:
-                                obs_parts.append(w.folded)
-                                tgt_parts.append(tf_w)
-                            else:
-                                obs_tones = _word_tones(w.nfc)
-                                if not obs_tones:
-                                    obs_parts.append(w.nfc)
-                                    tgt_parts.append(_strip_tones(tn))
-                                elif w.folded != tf_w and obs_tones == _word_tones(tn):
-                                    # Same explicit tone on a differing syllable (e.g. vowel
-                                    # transposition after TY14 tone normalization: đọa vs đạo,
-                                    # thỷu vs thủy): keep vowel shapes/đ, allow carrier shift.
-                                    obs_parts.append(_strip_tones(w.nfc))
-                                    tgt_parts.append(_strip_tones(tn))
-                                else:
-                                    obs_parts.append(w.nfc)
-                                    tgt_parts.append(tn)
-                        eff_obs = " ".join(obs_parts)
-                        eff_tgt = " ".join(tgt_parts)
-                    else:
-                        eff_obs, eff_tgt = observed, target
-                    nfc_limit = 1 if dist == 1 else dist + 1
-                    nfc_dist = thresholded_osa_distance(eff_obs, eff_tgt, nfc_limit)
-                    if (dist == 1 and nfc_dist >= 2) or nfc_dist >= dist + 2:
-                        continue
-                    if dist == 1 and cand_count > 1:
-                        accent_bonus = (
-                            (eff_obs == observed and eff_tgt == target)
-                            or thresholded_osa_distance(observed, target, 1) == 1
-                        )
+                    if dist == 2 and len(span.words) == len(target_words):
+                        changed = [(word, name) for word, name in zip(
+                                       span.words, form.entry.folded_tokens if full else form.entry.body_folded_tokens)
+                                   if word.folded != name]
+                        if (len(changed) == 1 and changed[0][0].nfc != changed[0][0].folded
+                                and min(len(changed[0][0].folded), len(changed[0][1])) <= 3):
+                            continue
+                    # Accent-preserving one-edit evidence resolves folded collisions.
+                    accent_bonus = (dist == 1 and cand_count > 1
+                                    and thresholded_osa_distance(observed, target, 1) == 1)
                 has_marker = span.has_marker or (
                     form.form_type == "full" and form.entry.has_prefix
                 )
