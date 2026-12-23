@@ -377,7 +377,7 @@ $$
 
 #### Để làm gì & Có tác dụng gì
 * `Solution.process(s)` giữ nguyên `None` cho trường không tìm thấy, vì đáp án private ghi `null` và `None != ""`. Nếu một địa chỉ gây lỗi, hàm trả ba trường `None` thay vì làm dừng notebook.
-* Trường còn trống sau Công đoạn 7 được `guess_missing` (`address_segmentation/guess.py`) điền bằng tên gần giống nhất trong phần chữ chưa được giải thích, nếu độ giống (`difflib`) đạt ngưỡng `GUESS_FLOOR`. Trường đã có kết quả không bị thay đổi. Nếu sau tiền tố là một tên mà mọi từ đều có trong từ điển (`Phường Hà Giang`), đó là tên ngoài danh sách nên giữ `None`. Số tên so sánh bị chặn bởi `MAX_COMPARISONS`.
+* Trường còn trống sau Công đoạn 7 được `guess_missing` (`address_segmentation/guess.py`) điền bằng tên gần giống nhất trong phần chữ chưa được giải thích, nếu độ giống (`difflib`) đạt ngưỡng `GUESS_FLOOR`. Trường đã có kết quả không bị thay đổi. Nếu sau tiền tố là một tên mà mọi từ đều có trong từ điển (`Phường Hà Giang`), đó là tên ngoài danh sách nên giữ `None`. Số tên so sánh bị chặn bởi `MAX_COMPARISONS`. Tỉnh viết tắt ở cuối địa chỉ (`tp hcm`, `thủ đô HN`, `ĐN`) được tra trong bảng `province_aliases`, sinh từ `list_province` lúc khởi tạo.
 * **Cells 5–6** trong notebook thực hiện quy trình kiểm thử chuẩn: tải `test.json`, `list_province.txt`, `list_ward.txt`, `list_street.txt`, khởi tạo `Solution(...)` duy nhất 1 lần, đo thời gian từng lần gọi `solution.process(address)` bằng `time.perf_counter_ns()`, chấm đối sánh chuỗi chính xác cho từng trường (`0..3` điểm/mẫu $\to$ quy đổi thang 10), thống kê `max_time_sec`, `avg_time_sec` và xuất báo cáo Excel `Group_01.xlsx`.
 
 ---

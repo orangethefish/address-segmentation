@@ -394,8 +394,8 @@ def build_corner_cases() -> list[CornerCase]:
         "approximate.py:342-352")
     add("MK13_joined_marker_abbrev_first_word", "Cat4_Markers_And_Embedded", "P1", "AMBIGUOUS", "public",
         "76 Pham V Chanh, PC L, TPD N",
-        "Phạm Viết Chánh", "", "",
-        "Three wards and two provinces share these initials. Preserve the unique street only.",
+        "Phạm Viết Chánh", "", "Đà Nẵng",
+        "Three wards share these initials. DN is Đà Nẵng or Đồng Nai, and only Đà Nẵng is a TP.",
         "select.py:select_candidates")
 
     # --- Cat 5: Delimiters, Slashes, Hyphens, Comma-Less & Invisible Unicode ---

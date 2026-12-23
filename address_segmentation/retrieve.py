@@ -190,7 +190,8 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
                 yield from month_aliases(catalog, marker.body, marker.start)
             for entry in catalog.lookup_body_initials(marker.body.folded):
                 if (entry.field == marker.field and accepts_marker(entry, marker.word)
-                        and marker.body.text.isupper()):
+                        and marker.body.text.isupper()
+                        and tokens[index].folded != "tth"):  # Thừa Thiên Huế, not T. Thanh Hóa
                     yield Candidate(entry, marker.start, marker.body.end, "abbreviation",
                                     score=45.0, context_marker=True,
                                     reasons=("joined_marker", "body_initials"))
@@ -754,6 +755,11 @@ def retrieve_candidates(
 
         if (len(token.folded) >= 2 and token.folded.isalnum() and token.text.isupper()
                 and token.nfc.replace("đ", "d") == token.folded):
+            following = tokens[i+1] if i + 1 < num_tokens else None
+            if (following and following.folded.isalpha() and address[token.end:following.start].isspace()
+                    and any(e.body_folded_tokens[-1] == following.folded
+                            for e in catalog.lookup_body_initials(token.folded + following.folded[0]))):
+                continue  # "BT Ngô" is Bùi Thiện Ngô, not BT.
             for entry in catalog.lookup_body_initials(token.folded):
                 if conflicts_with_marker(tokens, i, entry.field, address):
                     continue
