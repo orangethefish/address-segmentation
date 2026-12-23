@@ -36,9 +36,9 @@ from address_segmentation.approximate import (
 from address_segmentation.catalog import Catalog
 from address_segmentation.guess import guess_missing, guess_names
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import Token, address_view, bound_repetitions
-from address_segmentation.retrieve import MAX_RECOVERY_TOKENS, retrieve_candidates
-from address_segmentation.select import select_candidates, spans_overlap
+from address_segmentation.normalize import MAX_RECOVERY_TOKENS, Token, address_view, bound_repetitions
+from address_segmentation.retrieve import retrieve_candidates
+from address_segmentation.select import select_candidates
 from address_segmentation.typing import TypingIndex, recover_typing, typed_markers
 
 
@@ -105,13 +105,19 @@ class AddressMatcher:
             if winner is not None:
                 intervals.extend((c.start, c.end) for c in cands if c.label == winner)
             else:
-                intervals.extend(
-                    (c.start, c.end) for c in cands
-                    if not any(
-                        other.score > c.score and not spans_overlap(c, other)
-                        for other in cands
-                    )
-                )
+                # Retrieval is in descending score order. A span intersects
+                # every stronger span iff it starts before their earliest end
+                # and ends after their latest start. Freeze both at each tie.
+                earliest_end, latest_start = len(address) + 1, -1
+                score = None
+                for c in cands:
+                    if c.score != score:
+                        score = c.score
+                        left, right = latest_start, earliest_end
+                    if c.start < right and c.end > left:
+                        intervals.append((c.start, c.end))
+                    earliest_end = min(earliest_end, c.end)
+                    latest_start = max(latest_start, c.start)
         intervals.sort()
         position, covered_end = 0, -1
         for token in tokens:

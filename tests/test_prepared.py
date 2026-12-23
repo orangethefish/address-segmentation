@@ -61,6 +61,20 @@ class PreparedTests(unittest.TestCase):
                         self.assertEqual(slim.identify_with_trace(case.address), expected)
                         self.assertEqual(slim.identify(case.address), expected[0])
 
+    def test_guess_tables_in_package_and_standalone(self):
+        source = FIXTURES / "dictionary.json"
+        destination = self.base / "guess"
+        config = self.base / "guess.json"
+        config.write_text('{"enable_guess": true}')
+        compile_dictionary(source, destination, str(config))
+        ordinary = AddressMatcher(**load_dictionary(str(source)), config=MatcherConfig(enable_guess=True))
+        for cls in (PreparedMatcher, load_runtime(destination).PreparedMatcher):
+            with cls(destination / "dictionary.idx") as prepared:
+                for address in ("hn", "12 Lê Lợi, Phường 1, hn", "12 Lê Lợii, Phường 1, hn"):
+                    expected = ordinary.identify_with_trace(address)
+                    self.assertEqual(expected[0]["province"], "Thành phố Hà Nội")
+                    self.assertEqual(prepared.identify_with_trace(address), expected)
+
     def test_configuration_and_budget_exhaustion_remain_identical(self):
         data = load_dictionary(str(FIXTURES / "recovery-dictionary.json"))
         cases = load_cases(FIXTURES / "recovery-cases.jsonl", data)
@@ -148,9 +162,10 @@ class PreparedTests(unittest.TestCase):
         # Old indexes lack partition postings and must fail closed, not silently
         # act like empty fuzzy dictionaries when loaded by the maintained runtime.
         old = self.base / 'old-schema.idx'
-        old.write_bytes(b'ASIDX002' + (bundle / 'dictionary.idx').read_bytes()[8:])
-        with self.assertRaisesRegex(ValueError, 'header'):
-            MappedDictionary(old)
+        for magic in (b'ASIDX002', b'ASIDX003'):
+            old.write_bytes(magic + (bundle / 'dictionary.idx').read_bytes()[8:])
+            with self.assertRaisesRegex(ValueError, 'header'):
+                MappedDictionary(old)
 
     def test_full_hash_collisions_never_overwrite_keys(self):
         # Known CRC32 collision; correctness must compare complete keys as well.

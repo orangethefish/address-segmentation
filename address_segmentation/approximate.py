@@ -36,7 +36,7 @@ from dataclasses import dataclass
 
 from address_segmentation.catalog import Catalog, CatalogEntry
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import HOUSE_NUMBER, Token, preserves_compact_accents
+from address_segmentation.normalize import HOUSE_NUMBER, Token, adjacent_swaps, preserves_compact_accents
 from address_segmentation.verify import thresholded_osa_distance
 
 COMPONENT_SEPARATOR = re.compile(r"[,;\n]")
@@ -163,33 +163,10 @@ def candidate_groups(index, text: str, length: int, radius: int, fields):
     delta = abs(len(text) - length)
     if delta > radius:
         return ()
-    field_buckets = getattr(index, "field_length_buckets", None)
+    field_buckets = index.field_length_buckets
     needed = 2 * radius - delta + 1
     parts = len(partition_bounds(length, radius))
     partitions = index.partitions
-    if field_buckets is None:
-        bucket = index.length_buckets.get(length, ())
-        if not bucket:
-            return ()
-        groups, count = [], 0
-        for field in fields:
-            blocks = [[] for _ in range(parts)]
-            sizes = [0] * parts
-            for key in partition_keys(text, length, radius, field):
-                group = partitions.get(key, ())
-                if group:
-                    blocks[key[3]].append(group)
-                    sizes[key[3]] += len(group)
-            # Empty blocks also count toward the guarantee. Omitting them from
-            # selection would waste visits when few blocks match the query.
-            selected = sorted(range(parts), key=lambda block: (sizes[block], block))[:needed]
-            for block in sorted(selected):
-                count += sizes[block]
-                if count >= len(bucket):
-                    return (bucket,)
-                groups.extend(blocks[block])
-        return groups
-
     groups = []
     any_bucket = False
     for field in fields:
@@ -401,12 +378,6 @@ def boundary_keys(words, slop=0):
         if word.isalpha():
             for length in range(len(word) - slop, len(word) + slop + 1):
                 yield words[:i] + (f"#{length}",) + words[i + 1:]
-
-
-def adjacent_swaps(word):
-    for i in range(1, len(word)):
-        if word[i-1] != word[i]:
-            yield word[:i-1] + word[i] + word[i-1] + word[i+1:]
 
 
 def infer_components(address, tokens, index, catalog, compact=None):
@@ -822,7 +793,6 @@ def recover_fuzzy_candidates(
     verified_fuzzy: list[Candidate] = []
     verify_cache: dict[tuple[str, str, int], int] = {}
     max_postings = config.max_postings
-    use_fast_bits = hasattr(approx_index, "field_length_buckets")
 
     for span in spans:
         span_folded = span.folded_text
@@ -882,7 +852,7 @@ def recover_fuzzy_candidates(
                     postings_count += group_len
                     exhausted_here = False
 
-                if use_fast_bits and not signature:
+                if not signature:
                     if not need_dedup:
                         for tf in chunk:
                             if (span_mask ^ tf.char_mask).bit_count() > max_l1:

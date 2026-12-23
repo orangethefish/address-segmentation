@@ -53,6 +53,7 @@ class MatcherConfig:
         enable_fuzzy: Flag for approximate matching stages (default True in Stage D).
         enable_compact: Enable dictionary-constrained whitespace recovery (default True).
         enable_typing: Enable candidate-specific Telex/VNI recovery (default True).
+        enable_guess: Try dictionary guesses for unresolved fields (default False).
         max_fuzzy_spans: Maximum component spans evaluated for approximate search (default 128).
         max_candidates_per_span: Maximum shortlisted candidates per span (default 64).
         max_verifications: Maximum thresholded OSA verification calls (default 2048).
@@ -101,7 +102,7 @@ class MatcherConfig:
             raise ValueError(f"min_score must be finite, got {self.min_score}")
 
         # Validate feature flags
-        for flag_name in ("enable_fuzzy", "enable_compact", "enable_typing"):
+        for flag_name in ("enable_fuzzy", "enable_compact", "enable_typing", "enable_guess"):
             flag_val = getattr(self, flag_name)
             if not isinstance(flag_val, bool):
                 raise TypeError(f"{flag_name} must be a bool, got {type(flag_val).__name__}")

@@ -193,7 +193,9 @@ DOTTED_CITY = re.compile(r"\b[tT]\.[pP]\.")
 HOUSE_PREFIXES = frozenset(("so", "ngo", "ngach", "hem", "kiet"))
 
 
-DELIVERY_NOTE = re.compile(r"\(\s*(?:gần|gửi từ|đối diện|cạnh)\s+[^()]*\)\s*$", re.IGNORECASE)
+# Consume one required space. The body also accepts whitespace, so a second
+# greedy run here would rescan it for every possible split if ')' is missing.
+DELIVERY_NOTE = re.compile(r"\(\s*(?:gần|gửi từ|đối diện|cạnh)\s[^()]*\)\s*$", re.IGNORECASE)
 REPEATED_BLOCK = re.compile(r"(?<![^\s,;])([^\s,;][^\n]{0,62}?[\s,;])\1{11,}")
 
 
@@ -244,6 +246,27 @@ def split_house_prefix(address, tokens, catalog):
         break
 
 
+# Above this many tokens, keep scanning for literal names throughout the
+# address but skip abbreviation buckets and approximate recovery.
+MAX_RECOVERY_TOKENS = 160
+
+def adjacent_swaps(word):
+    for i in range(1, len(word)):
+        if word[i-1] != word[i]:
+            yield word[:i-1] + word[i] + word[i-1] + word[i+1:]
+
+
+def has_dashed_swap(words, catalog):
+    """Keep a literal internal dash available for subsequent edit verification."""
+    for i, word in enumerate(words):
+        if word.isalpha() and 2 <= len(word) <= 20:
+            for swap in adjacent_swaps(word):
+                entries = catalog.lookup_body_folded(words[:i] + (swap,) + words[i+1:])
+                if any(any(mark in e.canonical_label for mark in "-–—") for e in entries):
+                    return True
+    return False
+
+
 def address_view(address: str, catalog):
     """Separate components without changing label tokenization or source positions."""
     address = address.replace("\u00d0", "Đ").replace("\u00f0", "đ")
@@ -279,8 +302,14 @@ def address_view(address: str, catalog):
                     if i + size > len(tokens):
                         continue
                     window = tokens[i:i+size]
-                    entries = catalog.lookup_body_folded((word, *(t.folded for t in window[1:])))
+                    words = (word, *(t.folded for t in window[1:]))
+                    entries = catalog.lookup_body_folded(words)
                     if any(any(mark in e.canonical_label for mark in "/-–—") for e in entries):
+                        cuts.difference_update(range(token.start, window[-1].end))
+                    elif (2 <= size <= 8 and len(tokens) <= MAX_RECOVERY_TOKENS
+                          and FIELD_DASH.search(address, token.end, window[-1].end)
+                          and not any(c in address[token.end:window[-1].start] for c in ",;\n/")
+                          and has_dashed_swap(words, catalog)):
                         cuts.difference_update(range(token.start, window[-1].end))
         if cuts:
             address = "".join("," if pos in cuts else c for pos, c in enumerate(address))

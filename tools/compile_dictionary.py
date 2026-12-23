@@ -22,12 +22,12 @@ import zlib
 
 from address_segmentation import AddressMatcher
 from address_segmentation.io import load_config, load_dictionary
-from address_segmentation.prepared import INDEX_MAGIC, INDEX_SLOT, index_key
+from address_segmentation.prepared import INDEX_MAGIC, INDEX_SLOT, MARSHAL_OPTIONS, index_key
 from tools.datasets import canonical_json_hash, get_source_hash, sha256_file
 
 PACKAGE = Path(__file__).resolve().parent.parent / "address_segmentation"
 MODULES = ("normalize", "model", "catalog", "retrieve", "verify", "select",
-           "approximate", "typing", "matcher", "prepared")
+           "approximate", "typing", "guess", "matcher", "prepared")
 
 
 class BundleSource(ast.NodeTransformer):
@@ -162,6 +162,9 @@ def dictionary_records(matcher):
         yield "windows", key, lengths
     for key, lengths in catalog._abbreviation_lengths.items():
         yield "abbr_lengths", key, lengths
+    if matcher.config.enable_guess:
+        names, shapes, vocabulary, aliases = matcher._guess_names
+        yield "guess", "", (names, shapes, dict(sorted(vocabulary.items())), aliases)
     approx = matcher._approx_index
     if approx is not None:
         for key, forms in approx.guarded.items():
@@ -170,7 +173,8 @@ def dictionary_records(matcher):
             yield "boundaries", key, fields
         for form in approx._forms:
             yield "form", form.form_id, [form.form_id, form.entry.entry_id, form.form_type,
-                                         form.folded_text, form.length, form.trigrams, form.character_counts]
+                                         form.folded_text, form.length, form.trigrams, form.character_counts,
+                                         form.char_mask, form.count_bits, form.count_bits_exact]
         for key, forms in approx.partitions.items():
             yield "partitions", key, [form.form_id for form in forms]
         for gram, forms in approx.postings.items():
@@ -178,6 +182,8 @@ def dictionary_records(matcher):
             yield "frequency", gram, len(forms)
         for length, forms in approx.length_buckets.items():
             yield "lengths", length, [form.form_id for form in forms]
+        for key, forms in approx.field_length_buckets.items():
+            yield "field_lengths", key, [form.form_id for form in forms]
         yield "short", "", [form.form_id for form in approx.short_name_forms]
     typing = matcher._typing_index
     if typing is not None:
@@ -187,7 +193,7 @@ def dictionary_records(matcher):
 
 
 def write_index(path, metadata, records):
-    encoded = sorted((index_key(ns, key), marshal.dumps(value, 4, allow_code=False))
+    encoded = sorted((index_key(ns, key), marshal.dumps(value, 4, **MARSHAL_OPTIONS))
                      for ns, key, value in records)
     if len({key for key, _ in encoded}) != len(encoded):
         raise ValueError("Duplicate prepared dictionary keys")
@@ -195,7 +201,7 @@ def write_index(path, metadata, records):
     while slots < len(encoded) * 2:
         slots *= 2
     metadata = dict(metadata, slots=slots, record_count=len(encoded))
-    header = marshal.dumps(metadata, 4, allow_code=False)
+    header = marshal.dumps(metadata, 4, **MARSHAL_OPTIONS)
     table = bytearray(slots * INDEX_SLOT.size)
     with open(path, "wb") as stream:
         stream.write(INDEX_MAGIC + struct.pack("<I", len(header)) + header)

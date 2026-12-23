@@ -30,6 +30,13 @@ class InputRecoveryTests(unittest.TestCase):
             self.assertLessEqual(trace["budgets"]["counts"][key], limit)
         return trace
 
+    def test_long_unclosed_note_and_repeated_exact_matches(self):
+        note = "Lê Duẩn, Bồ Đề, Hà Nội (gần" + " " * 16000 + "X"
+        for address in (note, note + ")"):
+            self.check(address, "Lê Duẩn", "Bồ Đề", "Hà Nội")
+        repeated = "".join(f"Lê Duẩn {i}, " for i in range(1000))
+        self.check(repeated, "Lê Duẩn")
+
     def test_missing_separators_and_edit_types(self):
         for address in (
             "123 Phạm Viết Cháhn Cẩm ệL Đà Nẵgn",

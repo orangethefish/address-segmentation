@@ -64,6 +64,8 @@ class TestConfigurationValidation(unittest.TestCase):
             MatcherConfig(enable_compact=1)  # type: ignore
         with self.assertRaises(TypeError):
             MatcherConfig(enable_typing=None)  # type: ignore
+        with self.assertRaises(TypeError):
+            MatcherConfig(enable_guess="false")  # type: ignore
 
 
 class TestPrefixBodyAndMarkers(unittest.TestCase):

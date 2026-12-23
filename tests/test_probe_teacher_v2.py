@@ -5,10 +5,33 @@ from pathlib import Path
 import unittest
 
 from tools.evaluate_teacher_v2 import load_teacher_v2, score_teacher_v2
-from tools.probe_teacher_v2 import boundary_groups, build_groups, compare_groups, input_hash, telex, transpose
+from tools.probe_teacher_v2 import (
+    boundary_groups, build_groups, compare_groups, input_hash, recombined_groups, telex, transpose,
+)
 
 
 class TeacherProbeTests(unittest.TestCase):
+    def test_recombined_covers_each_inventory_and_skips_ambiguous_forms(self):
+        root = Path(__file__).resolve().parents[1]
+        labels, cases, _ = load_teacher_v2(root / "teacher-info/v2_2_level_address")
+        original = deepcopy(labels)
+        groups = recombined_groups(cases, labels)
+        self.assertEqual(groups, recombined_groups(cases, labels))
+        self.assertEqual(labels, original)
+        self.assertEqual(groups["public"], cases)
+        for field, inventory in labels.items():
+            self.assertEqual({case.expected[field] for case in groups["bare"]}, set(inventory))
+        source = {c.id: c.expected for c in groups["bare"]}
+        for name, group in groups.items():
+            if name != "public":
+                for case in group:
+                    self.assertEqual(case.expected, source[case.id])
+        small = dict(street=["Trần", "Trân", "Âu Cơ"], ward=["Bồ Đề"],
+                     province=["Đà Nẵng", "Đồng Nai", "Huế", "Hồ Chí Minh"])
+        filtered = recombined_groups([], small)
+        self.assertEqual({c.expected["street"] for c in filtered["folded"]}, {"Âu Cơ"})
+        self.assertEqual({c.expected["province"] for c in filtered["province_initials"]}, {"Hồ Chí Minh"})
+
     def test_boundary_scenarios_keep_the_source_labels(self):
         root = Path(__file__).resolve().parents[1]
         labels, cases, _ = load_teacher_v2(root / "teacher-info/v2_2_level_address")

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import HOUSE_NUMBER, Token, fold_accents, is_combining_mark, normalize_nfc
+from address_segmentation.normalize import HOUSE_NUMBER, MAX_RECOVERY_TOKENS, Token, fold_accents, is_combining_mark, normalize_nfc
 from address_segmentation.verify import thresholded_osa_distance
 
 if TYPE_CHECKING:
@@ -30,10 +30,6 @@ BARE_EXACT_SCORE: float = 100.0
 FULL_FOLDED_SCORE: float = 70.0
 BODY_FOLDED_WITH_MARKER_SCORE: float = 65.0
 BARE_FOLDED_SCORE: float = 50.0
-
-# Above this many tokens, keep scanning for literal names throughout the
-# address but skip abbreviation buckets and approximate recovery.
-MAX_RECOVERY_TOKENS = 160
 
 MARKER_KINDS = {
     "phuong": "phuong", "phg": "phuong", "p": "phuong", "xa": "xa", "x": "xa",
@@ -191,6 +187,9 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
             for entry in catalog.lookup_body_initials(marker.body.folded):
                 if (entry.field == marker.field and accepts_marker(entry, marker.word)
                         and marker.body.text.isupper()
+                        # Keep the number attached to street codes. Reading
+                        # ĐDC as Đ + DC would discard the 05 in "ĐDC 05".
+                        and not (entry.field == "street" and numeric_continuation(tokens, index + 1, address))
                         and tokens[index].folded != "tth"):  # Thừa Thiên Huế, not T. Thanh Hóa
                     yield Candidate(entry, marker.start, marker.body.end, "abbreviation",
                                     score=45.0, context_marker=True,

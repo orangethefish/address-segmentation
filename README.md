@@ -14,8 +14,11 @@ Build both files from the maintained matcher. Replace `Group_01` with your assig
 python3.14 -m tools.build_submission --group Group_01
 python3.14 -m tools.evaluate_teacher_v2 --output reports/teacher-v2/package.json
 python3.14 -m tools.probe_teacher_v2 --boundaries --output reports/teacher-v2/boundaries.json
+python3.14 -m tools.probe_teacher_v2 --recombined --output reports/teacher-v2/recombined.json
 python3.14 -m tools.benchmark_solution --solution Group_01/Group_01.py --output reports/teacher-v2/public-314.json
 ```
+
+`--recombined` independently shuffles the three lists with a fixed seed. Every label occurs at least five times in the base addresses. The accent-free and province-initial variants skip collisions within their respective lists. Use `--baseline <previous-report.json>` to compare predictions on identical inputs.
 
 The notebook preserves the teacher's grading cells and clears saved outputs. The Python file is importable with the standard library alone. Running it as a script also runs the grader, whose public downloads require `gdown` and whose workbook uses pandas and XlsxWriter.
 

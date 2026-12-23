@@ -1,5 +1,7 @@
 # Hướng Dẫn Kiểm Định QA, Môi Trường Test & Giải Nghĩa Chi Tiết Từng Testcase (`b5d593a`)
 
+> Cập nhật sau `b5d593a` — Các bảng dưới đây ghi lại kết quả tại commit cũ. Bản dùng chỉ mục `ASIDX004` đã xử lý lỗi `ENV01` trên Python 3.12 và bổ sung kiểm thử `PreparedMatcher` khi bật `enable_guess`.
+
 Tài liệu này mô tả toàn bộ **môi trường kiểm thử**, **kiểm tra quy tắc nộp bài `.ipynb`**, **quy trình QA 4 cổng**, và **ý nghĩa chi tiết (meaning detail) của từng testcase một** tại commit **`b5d593a`**: **17** kiểm tra hợp đồng & crash (Gate 1), **103** corner cases QA (Gate 2 & 3), **11** kịch bản perturbation + **35+10** kịch bản probe (Gate 3B), **6** workload đo hiệu năng (Gate 4), và **17** file `unittest` của repo.
 
 ---

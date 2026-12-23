@@ -7,9 +7,10 @@ Accepted fields never change.
 
 from collections import Counter
 from difflib import SequenceMatcher, get_close_matches
+import re
 
-from address_segmentation.approximate import COMPONENT_SEPARATOR, name_start
-from address_segmentation.normalize import HOUSE_PREFIXES, tokenize_label
+from address_segmentation.approximate import COMPONENT_SEPARATOR, name_start, protected_tokens
+from address_segmentation.normalize import HOUSE_NUMBER, HOUSE_PREFIXES, adjacent_swaps, tokenize_label
 from address_segmentation.retrieve import (
     MARKER_ENDINGS, MARKER_FIELD_BY_ENDING, conflicts_with_marker, find_preceding_marker, joined_markers,
 )
@@ -28,17 +29,53 @@ COMMON = {"danang", "quangninh", "thainguyen", "laocai"}  # the usual reading of
 MAX_COMPARISONS = 3000  # names compared per address, so long lists stay inside the time limit
 
 
+def numeric_shapes(words, catalog):
+    """Abbreviate letters only. Keep every numeric group, including leading zeros."""
+    digits = tuple(re.findall(r"\d+", " ".join(words)))
+    compact = "".join(words)
+    short = "".join(w if any(c.isdigit() for c in w) else w[0] for w in words)
+    keys = {(compact, digits), (short, digits)}
+    # A literal compact spelling can join groups across a dash (D3-5E).
+    if len(digits) > 1:
+        keys.add((compact, tuple(re.findall(r"\d+", compact))))
+    if len(words) == 2 and words[1].startswith("0"):
+        code, number = words[0], words[1].lstrip("0") or "0"
+        if catalog.lookup_unpadded_code((code, number)):
+            keys.add((code + number, (number,)))
+    if len(words) == 1:
+        # A letter swap in a street code retains its whole suffix (AN10 -> NA10).
+        prefix = compact.rstrip("0123456789")
+        if prefix.isalpha() and 2 <= len(prefix) <= 20 and len(prefix) < len(compact):
+            keys.update((swap + compact[len(prefix):], digits) for swap in adjacent_swaps(prefix))
+    return keys
+
+
 def guess_names(catalog):
     """Names by their joined letters, and whole names in another shape: "T H Siêu", "Đ.Nai", "Cao Xanh" for "Xanh Cao"."""
     names, shapes = {f: {} for f in MARKER_ENDINGS}, {f: {} for f in MARKER_ENDINGS}
     for e in catalog.entries:
         words = e.body_folded_tokens
-        names[e.field].setdefault("".join(words), []).append(("".join(e.body_nfc_tokens), e.canonical_label))
-        if len(words) > 1:
+        numbers = protected_tokens(words)
+        names[e.field].setdefault("".join(words), []).append(
+            ("".join(e.body_nfc_tokens), e.canonical_label, numbers))
+        if numbers:
+            keys = numeric_shapes(words, catalog)
+            # One damaged trailing letter can replace the end of a code
+            # (ĐC 1z) or follow a complete code (B5z). Index both readings
+            # together so a collision such as Số 9 / Số 94 stays unresolved.
+            if e.field == "street" and any(c.isdigit() for c in words[-1]):
+                for prefix in (words[-1][:-1], words[-1]):
+                    key = ("suffix", words[:-1], prefix)
+                    shapes["street"].setdefault(key, []).append(e.canonical_label)
+        elif len(words) > 1:
             initials = "".join(w[0] for w in words)
-            for key in {initials[:-1] + words[-1], " ".join(sorted(words)),
-                        *([initials] if e.field != "province" else ())}:  # "Khu ĐT" is not Đồng Tháp
-                shapes[e.field].setdefault(key, []).append(e.canonical_label)
+            keys = {initials[:-1] + words[-1], " ".join(sorted(words))}
+            if e.field != "province" or len(initials) >= 3:
+                keys.add(initials)  # "Khu ĐT" is not Đồng Tháp
+        else:
+            continue
+        for key in sorted(keys):
+            shapes[e.field].setdefault(key, []).append(e.canonical_label)
     known = Counter(w for e in catalog.entries for w in {*e.body_nfc_tokens, *e.body_folded_tokens})
     return names, shapes, known, province_aliases([e for e in catalog.entries if e.field == "province"])
 
@@ -83,7 +120,29 @@ def guess_missing(address, tokens, result, retained, tables):
     if result["province"] is None and (found := trailing_province(address, tokens, accepted, aliases)):
         result["province"] = found[0]
         accepted.append(found[1:])
+    # A short final transposition needs two independent earlier matches.
+    # A candidate such as Lào Cai can be a ward even if it tied for province.
+    last = tokens[-1]
+    if (result["province"] is None and len(last.folded) == 3 and last.folded.isalpha()
+            and len(tokens) >= 3 and COMPONENT_SEPARATOR.search(address, tokens[-2].end, last.start)
+            and all(end <= last.start for _, end in accepted)
+            and last.folded not in names["province"]):
+        matches = [label for key in adjacent_swaps(last.folded)
+                   for _, label, _ in names["province"].get(key, ())]
+        # The widest gap in either order contains a separator iff some
+        # street / ward pair can anchor two separate components.
+        starts, ends = {}, {}
+        for c in retained:
+            if c.field in ("street", "ward") and c.end <= last.start and result[c.field] in (None, c.label):
+                starts[c.field] = max(starts.get(c.field, 0), c.start)
+                ends[c.field] = min(ends.get(c.field, last.start), c.end)
+        if len(matches) == 1 and len(ends) == 2 and (
+                COMPONENT_SEPARATOR.search(address, ends["street"], starts["ward"])
+                or COMPONENT_SEPARATOR.search(address, ends["ward"], starts["street"])):
+            result["province"] = matches[0]
+            accepted.append((last.start, last.end))
     first = name_start(tokens, 0, len(tokens))
+    street_starts = {c.start for c in retained if c.field == "street" and c.label == result["street"]}
     runs, parts = [[]], [[None, []]]  # unexplained words; the same cut at markers, with the field each marker names
     for i in range(first, len(tokens)):
         token = tokens[i]
@@ -93,7 +152,11 @@ def guess_missing(address, tokens, result, retained, tables):
             parts.append([None, []])
         if inside:
             continue
-        runs[-1].append(token)
+        # In "tp. hcm 12 Âu Cơ" the house number belongs with the
+        # recognized street, outside the preceding abbreviation.
+        if not (i + 1 < len(tokens) and tokens[i+1].start in street_starts
+                and address[token.end:tokens[i+1].start].isspace() and HOUSE_NUMBER.fullmatch(token.folded)):
+            runs[-1].append(token)
         if i and all(conflicts_with_marker(tokens, i, f, address) for f in GUESS_ORDER):
             found = [("", tokens[i - 1 - (tokens[i-1].folded == "xa")].start, token)]  # a district is none of the three
         else:
@@ -114,13 +177,24 @@ def guess_missing(address, tokens, result, retained, tables):
             if skip and (run[skip-1].folded not in NAMELESS or run[skip-1].folded in ("quan", "q", "huyen", "h")):
                 break
             words = [w.folded for w in run[skip:]]
-            if len(words) == 1 and words[0] in NAMELESS or len("".join(words)) < 3 - bool(skip):
+            joined = "".join(words)
+            if len(words) == 1 and joined in NAMELESS:
                 break
+            digits = tuple(re.findall(r"\d+", " ".join(words)))
+            if len(joined) < 3 - bool(skip or digits):
+                break
+            keys = ((joined, digits),) if digits else (joined, " ".join(sorted(words)))
             hits = {f: labels[0] for f in GUESS_ORDER if result[f] is None
-                    for key in ("".join(words), " ".join(sorted(words)))
+                    for key in keys
                     if len(labels := shapes[f].get(key, ())) == 1}
-            if len(hits) > 1:
-                named = MARKER_FIELD_BY_ENDING.get(run[skip-1].folded) if skip else None
+            if (not hits and result["street"] is None and result["ward"] and result["province"]
+                    and joined[-1].isalpha() and joined not in names["street"]):
+                key = ("suffix", tuple(words[:-1]), words[-1][:-1])
+                labels = shapes["street"].get(key, ())
+                if len(labels) == 1:
+                    hits["street"] = labels[0]
+            named = MARKER_FIELD_BY_ENDING.get(run[skip-1].folded) if skip else None
+            if len(hits) > 1 or named:
                 hits = {f: label for f, label in hits.items() if f == named}
             if hits:
                 result.update(hits)
@@ -133,13 +207,15 @@ def guess_missing(address, tokens, result, retained, tables):
     # "Phưiờng Mỹ Tho": also compare the text without a misspelt marker.
     views += [(k, MARKER_FIELD_BY_ENDING[marker[0]], words[1:]) for k, owner, words in views
               if owner is None and len(words) > 1 and (marker := get_close_matches(words[0].folded, FULL_MARKERS, 1))]
+    first_separator = COMPONENT_SEPARATOR.search(address)
     for k, owner, words in views:
         text, accented = "".join(w.folded for w in words), "".join(w.nfc for w in words)
+        numbers = protected_tokens(w.folded for w in words)
         if (owner and all(w.nfc in vocabulary for w in words)
                 and not any(text in names[f] for f in GUESS_ORDER if result[f] is None)):
             continue  # clean words: a real name outside the lists, not a damaged one
         start = words[0].start
-        leading = not COMPONENT_SEPARATOR.search(address, 0, start) and all(start < s for s, _ in accepted)
+        leading = (not first_separator or start <= first_separator.start()) and all(start < s for s, _ in accepted)
         usual = "street" if leading else "province" if words[-1].end == tokens[-1].end else "ward"
         # A lone word nearer to a marker than to every label is a damaged marker, not a name.
         bare = max(SequenceMatcher(None, text, m).ratio() for m in FULL_MARKERS) if owner is None and len(words) == 1 else 0
@@ -152,7 +228,11 @@ def guess_missing(address, tokens, result, retained, tables):
                 score = SequenceMatcher(None, text, name).ratio()
                 if score >= bare:
                     score += 0.001 * place - 0.02 * (field != usual) - STRAY * bool(stray)
-                    for nfc, label in names[field][name]:
+                    for nfc, label, target_numbers in names[field][name]:
+                        # Generic similarity must not undo the strict numeric
+                        # checks (e.g. ĐCD 50 vs ĐCD 05, Số 96 vs Số 6).
+                        if numbers != target_numbers:
+                            continue
                         same = SequenceMatcher(None, accented, nfc).ratio()
                         if text == accented or same >= GUESS_FLOOR[owner is not None] - 0.05:
                             # "Dinh Cong Trang": between equals, Công is a more usual word than Cõng.
@@ -164,7 +244,9 @@ def guess_missing(address, tokens, result, retained, tables):
             result[field] = label
             used.add(k)
     # "Số 8, Phường …" has no house number: the first component is itself a listed street.
-    comma = address.find(",")
-    head = "".join(t.folded for t in tokens if t.end <= comma)
-    if result["street"] is None and head in names["street"]:
-        result["street"] = names["street"][head][0][1]
+    if result["street"] is None and (comma := address.find(",")) >= 0:
+        head = [t.folded for t in tokens if t.end <= comma]
+        for _, label, numbers in names["street"].get("".join(head), ()):
+            if numbers == protected_tokens(head):
+                result["street"] = label
+                break

@@ -2,9 +2,10 @@
 
 The file contains an open-addressed table of key offsets and primitive records.
 CRC32 selects a slot; complete key comparison resolves all hash collisions.
-No Python object graph or dictionary-wide index is reconstructed at startup.
+Only the optional guess tables are loaded in full at startup.
 """
 
+from collections import Counter
 from _json import encode_basestring, scanstring
 import marshal
 import mmap
@@ -17,7 +18,9 @@ from address_segmentation.catalog import CatalogEntry
 from address_segmentation.matcher import AddressMatcher
 from address_segmentation.model import MatcherConfig
 
-INDEX_MAGIC = b"ASIDX003"
+INDEX_MAGIC = b"ASIDX004"
+# The allow_code keyword is available from Python 3.13. Only open trusted bundles.
+MARSHAL_OPTIONS = {"allow_code": False} if sys.version_info >= (3, 13) else {}
 INDEX_SLOT = struct.Struct("<QII")
 # The bundle compiler replaces this value with its source identity.
 RUNTIME_ID = None
@@ -42,7 +45,7 @@ class MappedDictionary:
             self._table_start = 12 + header_size
             if self._table_start > len(data):
                 raise ValueError("Truncated prepared dictionary header")
-            self.metadata = marshal.loads(data[12:self._table_start], allow_code=False)
+            self.metadata = marshal.loads(data[12:self._table_start], **MARSHAL_OPTIONS)
             if self.metadata["python_minor"] != tuple(sys.version_info[:2]):
                 raise ValueError("Prepared dictionary Python version mismatch; rebuild it")
             slots = self.metadata["slots"]
@@ -81,7 +84,7 @@ class MappedDictionary:
                     or offset + key_size + value_size > len(data)):
                 raise ValueError("Corrupt prepared dictionary record")
             if key_size == len(encoded) and data[offset:offset + key_size] == encoded:
-                return marshal.loads(data[offset + key_size:offset + key_size + value_size], allow_code=False)
+                return marshal.loads(data[offset + key_size:offset + key_size + value_size], **MARSHAL_OPTIONS)
             slot = (slot + 1) & self._mask
         raise ValueError("Prepared dictionary table has no empty slot")
 
@@ -110,10 +113,11 @@ class PreparedForm:
     form across postings exactly once. Length-rejected forms never load entries.
     """
 
-    __slots__ = ("_store", "_values")
+    __slots__ = ("_store", "_values", "char_mask", "count_bits", "count_bits_exact")
 
     def __init__(self, store, values):
         self._store, self._values = store, values
+        self.char_mask, self.count_bits, self.count_bits_exact = values[7:10]
 
     @property
     def form_id(self):
@@ -233,6 +237,7 @@ class PreparedApproximateIndex:
         self.gram_frequency = PreparedMap(store, "frequency")
         self.postings = PreparedMap(store, "postings", self._forms)
         self.length_buckets = PreparedMap(store, "lengths", self._forms)
+        self.field_length_buckets = PreparedMap(store, "field_lengths", self._forms)
         self.guarded = PreparedMap(store, "guarded", self._forms)
         self.boundaries = PreparedMap(store, "boundaries")
         self.partitions = PreparedMap(store, "partitions", self._forms)
@@ -265,6 +270,10 @@ class PreparedMatcher(AddressMatcher):
         try:
             self._config = MatcherConfig(**self._store.metadata["config"])
             self._catalog = PreparedCatalog(self._store)
+            self._guess_names = None
+            if self._config.enable_guess:
+                names, shapes, vocabulary, aliases = self._store.get("guess", "")
+                self._guess_names = names, shapes, Counter(vocabulary), aliases
             self._approx_index = PreparedApproximateIndex(self._store) if self._config.enable_fuzzy else None
             self._typing_index = (PreparedTypingIndex(self._store)
                                   if self._config.enable_typing or self._config.enable_compact else None)

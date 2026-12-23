@@ -6,11 +6,12 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import random
 import re
 
 from address_segmentation.normalize import fold_accents
 from tools.benchmark_solution import MAX_LIMIT_NS, MEAN_LIMIT_NS, load_solution_class, run_pass
-from tools.datasets import get_platform_metadata, sha256_file
+from tools.datasets import EvaluationCase, get_platform_metadata, sha256_file
 from tools.evaluate_teacher_v2 import compare_teacher_v2, load_teacher_v2, write_report
 from tools.sweep_recovery import encode_typing
 
@@ -138,6 +139,48 @@ def boundary_groups(cases, inventories):
     return groups
 
 
+def recombined_groups(cases, inventories, seed=20261223):
+    """Shuffle each inventory independently and exercise every label at least five times."""
+    rng = random.Random(seed)
+    fields = ("street", "ward", "province")
+    count = 5 * max(len(inventories[f]) for f in fields)
+
+    def shuffled(labels):
+        if not labels:
+            raise ValueError("Recombined probes need three nonempty inventories")
+        pool = []
+        while len(pool) < count:
+            pool.extend(rng.sample(labels, len(labels)))
+        return pool[:count]
+
+    groups = defaultdict(list)
+    groups["public"].extend(cases)
+    pools = [shuffled(inventories[f]) for f in fields]
+    # Skip inputs that lose the only distinguishing letters or accents.
+    folded_counts = {f: Counter(map(fold_accents, inventories[f])) for f in fields}
+    initials = {p: "".join(w[0] for w in p.split()) for p in inventories["province"]}
+    initial_counts = Counter(map(fold_accents, initials.values()))
+    for i, triple in enumerate(zip(*pools), 1):
+        street, ward, province = triple
+        expected = dict(zip(fields, triple))
+        bare = "123 " + ", ".join(triple)
+        probes = {
+            "marked": f"123 Đường {street}, Phường {ward}, Tỉnh {province}",
+            "bare": bare,
+            "no_comma": bare.replace(",", ""),
+            "swap": "123 " + ", ".join(map(transpose, triple)),
+        }
+        if all(folded_counts[f][fold_accents(v)] == 1 for f, v in expected.items()):
+            probes["folded"] = fold_accents(bare)
+        short = initials[province]
+        if len(short) > 1 and initial_counts[fold_accents(short)] == 1:
+            probes["province_initials"] = f"123 {street}, {ward}, {short}"
+        for name, text in probes.items():
+            groups[name].append(EvaluationCase(
+                str(i), text, expected, ("recombined", name), str(i), "recoverable"))
+    return groups
+
+
 def input_hash(group):
     rows = [(case.id, case.address, case.expected) for case in group]
     return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
@@ -163,14 +206,22 @@ def main():
     parser.add_argument("--solution", type=Path, default=Path("Group_01/Group_01.ipynb"))
     parser.add_argument("--output", type=Path, default=Path("reports/private-review/probes.json"))
     parser.add_argument("--baseline", type=Path, help="Previous probe JSON for the same inputs")
-    parser.add_argument("--boundaries", action="store_true",
-                        help="Run the extra separator, joined name and house number scenarios")
+    scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument("--boundaries", action="store_true",
+                           help="Run the extra separator, joined name and house number scenarios")
+    scenarios.add_argument("--recombined", action="store_true",
+                           help="Independently shuffle all three public name lists")
     args = parser.parse_args()
     inventories, cases, metadata = load_teacher_v2("teacher-info/v2_2_level_address")
     solution = load_solution_class(args.solution)
     results = {}
     print("scenario                  rows    street ward prov   correct    mean_ms max_ms")
-    groups = boundary_groups(cases, inventories) if args.boundaries else build_groups(cases)
+    if args.recombined:
+        groups = recombined_groups(cases, inventories)
+    elif args.boundaries:
+        groups = boundary_groups(cases, inventories)
+    else:
+        groups = build_groups(cases)
     for name, group in groups.items():
         stats, _ = run_pass(solution, inventories, group)
         stats["input_sha256"] = input_hash(group)

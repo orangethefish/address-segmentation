@@ -207,7 +207,7 @@ class Solution:
 
     HOUSE_PREFIXES = frozenset(('so', 'ngo', 'ngach', 'hem', 'kiet'))
 
-    DELIVERY_NOTE = re.compile('\\(\\s*(?:gần|gửi từ|đối diện|cạnh)\\s+[^()]*\\)\\s*$', re.IGNORECASE)
+    DELIVERY_NOTE = re.compile('\\(\\s*(?:gần|gửi từ|đối diện|cạnh)\\s[^()]*\\)\\s*$', re.IGNORECASE)
 
     REPEATED_BLOCK = re.compile('(?<![^\\s,;])([^\\s,;][^\\n]{0,62}?[\\s,;])\\1{11,}')
 
@@ -250,6 +250,25 @@ class Solution:
             tokens[i:i + 1] = [Solution.Token(number, number.casefold(), number.casefold(), first.start, cut), Solution.Token(suffix, Solution.normalize_nfc(suffix).casefold(), folded_suffix, cut, first.end)]
             break
 
+    MAX_RECOVERY_TOKENS = 160
+
+    @staticmethod
+    def adjacent_swaps(word):
+        for i in range(1, len(word)):
+            if word[i - 1] != word[i]:
+                yield (word[:i - 1] + word[i] + word[i - 1] + word[i + 1:])
+
+    @staticmethod
+    def has_dashed_swap(words, catalog):
+        """Keep a literal internal dash available for subsequent edit verification."""
+        for i, word in enumerate(words):
+            if word.isalpha() and 2 <= len(word) <= 20:
+                for swap in Solution.adjacent_swaps(word):
+                    entries = catalog.lookup_body_folded(words[:i] + (swap,) + words[i + 1:])
+                    if any((any((mark in e.canonical_label for mark in '-–—')) for e in entries)):
+                        return True
+        return False
+
     @staticmethod
     def address_view(address: str, catalog):
         """Separate components without changing label tokenization or source positions."""
@@ -279,8 +298,11 @@ class Solution:
                         if i + size > len(tokens):
                             continue
                         window = tokens[i:i + size]
-                        entries = catalog.lookup_body_folded((word, *(t.folded for t in window[1:])))
+                        words = (word, *(t.folded for t in window[1:]))
+                        entries = catalog.lookup_body_folded(words)
                         if any((any((mark in e.canonical_label for mark in '/-–—')) for e in entries)):
+                            cuts.difference_update(range(token.start, window[-1].end))
+                        elif 2 <= size <= 8 and len(tokens) <= Solution.MAX_RECOVERY_TOKENS and Solution.FIELD_DASH.search(address, token.end, window[-1].end) and (not any((c in address[token.end:window[-1].start] for c in ',;\n/'))) and Solution.has_dashed_swap(words, catalog):
                             cuts.difference_update(range(token.start, window[-1].end))
             if cuts:
                 address = ''.join((',' if pos in cuts else c for pos, c in enumerate(address)))
@@ -300,6 +322,7 @@ class Solution:
             enable_fuzzy: Flag for approximate matching stages (default True in Stage D).
             enable_compact: Enable dictionary-constrained whitespace recovery (default True).
             enable_typing: Enable candidate-specific Telex/VNI recovery (default True).
+            enable_guess: Try dictionary guesses for unresolved fields (default False).
             max_fuzzy_spans: Maximum component spans evaluated for approximate search (default 128).
             max_candidates_per_span: Maximum shortlisted candidates per span (default 64).
             max_verifications: Maximum thresholded OSA verification calls (default 2048).
@@ -334,7 +357,7 @@ class Solution:
                 raise TypeError(f'min_score must be a float or int, got {type(self.min_score).__name__}')
             if not math.isfinite(self.min_score):
                 raise ValueError(f'min_score must be finite, got {self.min_score}')
-            for flag_name in ('enable_fuzzy', 'enable_compact', 'enable_typing'):
+            for flag_name in ('enable_fuzzy', 'enable_compact', 'enable_typing', 'enable_guess'):
                 flag_val = getattr(self, flag_name)
                 if not isinstance(flag_val, bool):
                     raise TypeError(f'{flag_name} must be a bool, got {type(flag_val).__name__}')
@@ -608,8 +631,6 @@ class Solution:
 
     BARE_FOLDED_SCORE: float = 50.0
 
-    MAX_RECOVERY_TOKENS = 160
-
     MARKER_KINDS = {'phuong': 'phuong', 'phg': 'phuong', 'p': 'phuong', 'xa': 'xa', 'x': 'xa', 'thi': 'thi_tran', 'tt': 'thi_tran', 'dac': 'dac_khu', 'dk': 'dac_khu', 'thanh': 'thanh_pho', 'thanhpho': 'thanh_pho', 'tp': 'thanh_pho', 'tinh': 'tinh', 't': 'tinh', 'duong': 'duong', 'd': 'duong', 'pho': 'duong', 'dg': 'duong', 'dl': 'duong', 'ql': 'duong', 'kdc': 'duong'}
 
     MARKER_ENDINGS = {'ward': frozenset(('phuong', 'phg', 'p', 'xa', 'x', 'tt', 'tran', 'khu', 'dk')), 'province': frozenset(('pho', 'thanhpho', 'tp', 'tinh', 't')), 'street': frozenset(('duong', 'd', 'pho', 'dg', 'dl', 'ql', 'kdc'))}
@@ -717,7 +738,7 @@ class Solution:
                 if marker.field == 'street' and '/' in marker.body.folded and (not Solution.numeric_continuation(tokens, index + 1, address)):
                     yield from Solution.month_aliases(catalog, marker.body, marker.start)
                 for entry in catalog.lookup_body_initials(marker.body.folded):
-                    if entry.field == marker.field and Solution.accepts_marker(entry, marker.word) and marker.body.text.isupper() and (tokens[index].folded != 'tth'):
+                    if entry.field == marker.field and Solution.accepts_marker(entry, marker.word) and marker.body.text.isupper() and (not (entry.field == 'street' and Solution.numeric_continuation(tokens, index + 1, address))) and (tokens[index].folded != 'tth'):
                         yield Solution.Candidate(entry, marker.start, marker.body.end, 'abbreviation', score=45.0, context_marker=True, reasons=('joined_marker', 'body_initials'))
                 for length in catalog.window_lengths(marker.body.folded):
                     end_index = index + length
@@ -1518,30 +1539,10 @@ class Solution:
         delta = abs(len(text) - length)
         if delta > radius:
             return ()
-        field_buckets = getattr(index, 'field_length_buckets', None)
+        field_buckets = index.field_length_buckets
         needed = 2 * radius - delta + 1
         parts = len(Solution.partition_bounds(length, radius))
         partitions = index.partitions
-        if field_buckets is None:
-            bucket = index.length_buckets.get(length, ())
-            if not bucket:
-                return ()
-            groups, count = ([], 0)
-            for field in fields:
-                blocks = [[] for _ in range(parts)]
-                sizes = [0] * parts
-                for key in Solution.partition_keys(text, length, radius, field):
-                    group = partitions.get(key, ())
-                    if group:
-                        blocks[key[3]].append(group)
-                        sizes[key[3]] += len(group)
-                selected = sorted(range(parts), key=lambda block: (sizes[block], block))[:needed]
-                for block in sorted(selected):
-                    count += sizes[block]
-                    if count >= len(bucket):
-                        return (bucket,)
-                    groups.extend(blocks[block])
-            return groups
         groups = []
         any_bucket = False
         for field in fields:
@@ -1724,12 +1725,6 @@ class Solution:
             if word.isalpha():
                 for length in range(len(word) - slop, len(word) + slop + 1):
                     yield (words[:i] + (f'#{length}',) + words[i + 1:])
-
-    @staticmethod
-    def adjacent_swaps(word):
-        for i in range(1, len(word)):
-            if word[i - 1] != word[i]:
-                yield (word[:i - 1] + word[i] + word[i - 1] + word[i + 1:])
 
     @staticmethod
     def infer_components(address, tokens, index, catalog, compact=None):
@@ -2057,7 +2052,6 @@ class Solution:
         verified_fuzzy: 'list[Candidate]' = []
         verify_cache: dict[tuple[str, str, int], int] = {}
         max_postings = config.max_postings
-        use_fast_bits = hasattr(approx_index, 'field_length_buckets')
         for span in spans:
             span_folded = span.folded_text
             span_len = len(span_folded)
@@ -2110,7 +2104,7 @@ class Solution:
                         chunk = group
                         postings_count += group_len
                         exhausted_here = False
-                    if use_fast_bits and (not signature):
+                    if not signature:
                         if not need_dedup:
                             for tf in chunk:
                                 if (span_mask ^ tf.char_mask).bit_count() > max_l1:
@@ -2527,16 +2521,47 @@ class Solution:
     MAX_COMPARISONS = 3000
 
     @staticmethod
+    def numeric_shapes(words, catalog):
+        """Abbreviate letters only. Keep every numeric group, including leading zeros."""
+        digits = tuple(re.findall('\\d+', ' '.join(words)))
+        compact = ''.join(words)
+        short = ''.join((w if any((c.isdigit() for c in w)) else w[0] for w in words))
+        keys = {(compact, digits), (short, digits)}
+        if len(digits) > 1:
+            keys.add((compact, tuple(re.findall('\\d+', compact))))
+        if len(words) == 2 and words[1].startswith('0'):
+            code, number = (words[0], words[1].lstrip('0') or '0')
+            if catalog.lookup_unpadded_code((code, number)):
+                keys.add((code + number, (number,)))
+        if len(words) == 1:
+            prefix = compact.rstrip('0123456789')
+            if prefix.isalpha() and 2 <= len(prefix) <= 20 and (len(prefix) < len(compact)):
+                keys.update(((swap + compact[len(prefix):], digits) for swap in Solution.adjacent_swaps(prefix)))
+        return keys
+
+    @staticmethod
     def guess_names(catalog):
         """Names by their joined letters, and whole names in another shape: "T H Siêu", "Đ.Nai", "Cao Xanh" for "Xanh Cao"."""
         names, shapes = ({f: {} for f in Solution.MARKER_ENDINGS}, {f: {} for f in Solution.MARKER_ENDINGS})
         for e in catalog.entries:
             words = e.body_folded_tokens
-            names[e.field].setdefault(''.join(words), []).append((''.join(e.body_nfc_tokens), e.canonical_label))
-            if len(words) > 1:
+            numbers = Solution.protected_tokens(words)
+            names[e.field].setdefault(''.join(words), []).append((''.join(e.body_nfc_tokens), e.canonical_label, numbers))
+            if numbers:
+                keys = Solution.numeric_shapes(words, catalog)
+                if e.field == 'street' and any((c.isdigit() for c in words[-1])):
+                    for prefix in (words[-1][:-1], words[-1]):
+                        key = ('suffix', words[:-1], prefix)
+                        shapes['street'].setdefault(key, []).append(e.canonical_label)
+            elif len(words) > 1:
                 initials = ''.join((w[0] for w in words))
-                for key in {initials[:-1] + words[-1], ' '.join(sorted(words)), *([initials] if e.field != 'province' else ())}:
-                    shapes[e.field].setdefault(key, []).append(e.canonical_label)
+                keys = {initials[:-1] + words[-1], ' '.join(sorted(words))}
+                if e.field != 'province' or len(initials) >= 3:
+                    keys.add(initials)
+            else:
+                continue
+            for key in sorted(keys):
+                shapes[e.field].setdefault(key, []).append(e.canonical_label)
         known = Counter((w for e in catalog.entries for w in {*e.body_nfc_tokens, *e.body_folded_tokens}))
         return (names, shapes, known, Solution.province_aliases([e for e in catalog.entries if e.field == 'province']))
 
@@ -2576,7 +2601,19 @@ class Solution:
         if result['province'] is None and (found := Solution.trailing_province(address, tokens, accepted, aliases)):
             result['province'] = found[0]
             accepted.append(found[1:])
+        last = tokens[-1]
+        if result['province'] is None and len(last.folded) == 3 and last.folded.isalpha() and (len(tokens) >= 3) and Solution.COMPONENT_SEPARATOR.search(address, tokens[-2].end, last.start) and all((end <= last.start for _, end in accepted)) and (last.folded not in names['province']):
+            matches = [label for key in Solution.adjacent_swaps(last.folded) for _, label, _ in names['province'].get(key, ())]
+            starts, ends = ({}, {})
+            for c in retained:
+                if c.field in ('street', 'ward') and c.end <= last.start and (result[c.field] in (None, c.label)):
+                    starts[c.field] = max(starts.get(c.field, 0), c.start)
+                    ends[c.field] = min(ends.get(c.field, last.start), c.end)
+            if len(matches) == 1 and len(ends) == 2 and (Solution.COMPONENT_SEPARATOR.search(address, ends['street'], starts['ward']) or Solution.COMPONENT_SEPARATOR.search(address, ends['ward'], starts['street'])):
+                result['province'] = matches[0]
+                accepted.append((last.start, last.end))
         first = Solution.name_start(tokens, 0, len(tokens))
+        street_starts = {c.start for c in retained if c.field == 'street' and c.label == result['street']}
         runs, parts = ([[]], [[None, []]])
         for i in range(first, len(tokens)):
             token = tokens[i]
@@ -2586,7 +2623,8 @@ class Solution:
                 parts.append([None, []])
             if inside:
                 continue
-            runs[-1].append(token)
+            if not (i + 1 < len(tokens) and tokens[i + 1].start in street_starts and address[token.end:tokens[i + 1].start].isspace() and Solution.HOUSE_NUMBER.fullmatch(token.folded)):
+                runs[-1].append(token)
             if i and all((Solution.conflicts_with_marker(tokens, i, f, address) for f in Solution.GUESS_ORDER)):
                 found = [('', tokens[i - 1 - (tokens[i - 1].folded == 'xa')].start, token)]
             else:
@@ -2603,11 +2641,21 @@ class Solution:
                 if skip and (run[skip - 1].folded not in Solution.NAMELESS or run[skip - 1].folded in ('quan', 'q', 'huyen', 'h')):
                     break
                 words = [w.folded for w in run[skip:]]
-                if len(words) == 1 and words[0] in Solution.NAMELESS or len(''.join(words)) < 3 - bool(skip):
+                joined = ''.join(words)
+                if len(words) == 1 and joined in Solution.NAMELESS:
                     break
-                hits = {f: labels[0] for f in Solution.GUESS_ORDER if result[f] is None for key in (''.join(words), ' '.join(sorted(words))) if len((labels := shapes[f].get(key, ()))) == 1}
-                if len(hits) > 1:
-                    named = Solution.MARKER_FIELD_BY_ENDING.get(run[skip - 1].folded) if skip else None
+                digits = tuple(re.findall('\\d+', ' '.join(words)))
+                if len(joined) < 3 - bool(skip or digits):
+                    break
+                keys = ((joined, digits),) if digits else (joined, ' '.join(sorted(words)))
+                hits = {f: labels[0] for f in Solution.GUESS_ORDER if result[f] is None for key in keys if len((labels := shapes[f].get(key, ()))) == 1}
+                if not hits and result['street'] is None and result['ward'] and result['province'] and joined[-1].isalpha() and (joined not in names['street']):
+                    key = ('suffix', tuple(words[:-1]), words[-1][:-1])
+                    labels = shapes['street'].get(key, ())
+                    if len(labels) == 1:
+                        hits['street'] = labels[0]
+                named = Solution.MARKER_FIELD_BY_ENDING.get(run[skip - 1].folded) if skip else None
+                if len(hits) > 1 or named:
                     hits = {f: label for f, label in hits.items() if f == named}
                 if hits:
                     result.update(hits)
@@ -2616,12 +2664,14 @@ class Solution:
         parts = [p for p in parts if ''.join((w.folded for w in p[1])) not in Solution.NAMELESS and (not all((w.folded in Solution.NAMELESS for w in p[1])))]
         views = [(k, owner, words) for k, (owner, words) in enumerate(parts)]
         views += [(k, Solution.MARKER_FIELD_BY_ENDING[marker[0]], words[1:]) for k, owner, words in views if owner is None and len(words) > 1 and (marker := get_close_matches(words[0].folded, Solution.FULL_MARKERS, 1))]
+        first_separator = Solution.COMPONENT_SEPARATOR.search(address)
         for k, owner, words in views:
             text, accented = (''.join((w.folded for w in words)), ''.join((w.nfc for w in words)))
+            numbers = Solution.protected_tokens((w.folded for w in words))
             if owner and all((w.nfc in vocabulary for w in words)) and (not any((text in names[f] for f in Solution.GUESS_ORDER if result[f] is None))):
                 continue
             start = words[0].start
-            leading = not Solution.COMPONENT_SEPARATOR.search(address, 0, start) and all((start < s for s, _ in accepted))
+            leading = (not first_separator or start <= first_separator.start()) and all((start < s for s, _ in accepted))
             usual = 'street' if leading else 'province' if words[-1].end == tokens[-1].end else 'ward'
             bare = max((SequenceMatcher(None, text, m).ratio() for m in Solution.FULL_MARKERS)) if owner is None and len(words) == 1 else 0
             for place, field in enumerate(Solution.GUESS_ORDER):
@@ -2633,7 +2683,9 @@ class Solution:
                     score = SequenceMatcher(None, text, name).ratio()
                     if score >= bare:
                         score += 0.001 * place - 0.02 * (field != usual) - Solution.STRAY * bool(stray)
-                        for nfc, label in names[field][name]:
+                        for nfc, label, target_numbers in names[field][name]:
+                            if numbers != target_numbers:
+                                continue
                             same = SequenceMatcher(None, accented, nfc).ratio()
                             if text == accented or same >= Solution.GUESS_FLOOR[owner is not None] - 0.05:
                                 usual_words = sum((vocabulary[w] for w in Solution.tokenize_label(label)[0]))
@@ -2643,10 +2695,12 @@ class Solution:
             if result[field] is None and k not in used:
                 result[field] = label
                 used.add(k)
-        comma = address.find(',')
-        head = ''.join((t.folded for t in tokens if t.end <= comma))
-        if result['street'] is None and head in names['street']:
-            result['street'] = names['street'][head][0][1]
+        if result['street'] is None and (comma := address.find(',')) >= 0:
+            head = [t.folded for t in tokens if t.end <= comma]
+            for _, label, numbers in names['street'].get(''.join(head), ()):
+                if numbers == Solution.protected_tokens(head):
+                    result['street'] = label
+                    break
 
     # matcher.py
     @staticmethod
@@ -2693,7 +2747,16 @@ class Solution:
                 if winner is not None:
                     intervals.extend(((c.start, c.end) for c in cands if c.label == winner))
                 else:
-                    intervals.extend(((c.start, c.end) for c in cands if not any((other.score > c.score and (not Solution.spans_overlap(c, other)) for other in cands))))
+                    earliest_end, latest_start = (len(address) + 1, -1)
+                    score = None
+                    for c in cands:
+                        if c.score != score:
+                            score = c.score
+                            left, right = (latest_start, earliest_end)
+                        if c.start < right and c.end > left:
+                            intervals.append((c.start, c.end))
+                        earliest_end = min(earliest_end, c.end)
+                        latest_start = max(latest_start, c.start)
             intervals.sort()
             position, covered_end = (0, -1)
             for token in tokens:

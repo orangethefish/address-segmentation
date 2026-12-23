@@ -799,12 +799,6 @@ def run_contract_checks(
         "Isolated python -I -S parity passed" if proc.returncode == 0 else f"Parity failed: {proc.stderr}",
         "Group_01/Group_01.py & Group_01.ipynb")
 
-    # Python 3.12 compatibility note for legacy prepared tests
-    if sys.version_info < (3, 13):
-        rec("ENV01_python312_test_prepared_error", "P2", "SUSPECT",
-            f"Running on Python {sys.version.split()[0]}: legacy tools/compile_dictionary.py & prepared.py use marshal(..., allow_code=False) (Python 3.13+ only), causing 1 test error in tests/test_prepared.py",
-            "tools/compile_dictionary.py:185 & address_segmentation/prepared.py:45")
-
     return findings
 
 

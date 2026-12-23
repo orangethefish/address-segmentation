@@ -60,10 +60,13 @@ postings and target forms with precomputed character counts to `dictionary.idx`.
 Recovery compares posting-list sizes without loading their forms and uses a
 length bucket when common blocks would require more visits than a full scan.
 
-The dense-retrieval update uses index format `ASIDX003`. Recompile existing
-prepared bundles with `tools.compile_dictionary`; older indexes are rejected
-because they lack the new recovery records. Keep each generated runtime paired
-with its own index.
+The current index format is `ASIDX004`. Recompile existing prepared bundles
+with `tools.compile_dictionary` and keep each generated runtime paired with
+its own index. Older indexes lack per-field length buckets and character
+signatures needed to reproduce the package's verification budgets.
+With `enable_guess` enabled, the compiler also stores the name, abbreviation,
+word frequency and province alias tables in one record loaded at startup.
+The default configuration omits this record.
 
 The file has a power-of-two hash table whose slots point to individual records.
 CRC32 selects a starting slot; complete key comparisons and linear probing
@@ -90,8 +93,9 @@ surrogate handling and extra trailing documents have protocol regression tests.
 Output strings remain correctly JSON-escaped. The ordinary package CLI continues
 to use the general `json` module.
 
-The data records contain primitive values in marshal format 4, with code objects
-disabled on both write and read. The index checks its magic/version, structural
+Only use trusted, locally compiled bundles. The data records contain primitive
+values in marshal format 4. On CPython 3.13 and later the compiler and loader
+also disable code objects explicitly. The index checks its magic/version, structural
 bounds, Python major/minor version, Unicode data version and generated-runtime
 identity when opened by the bundle. Rebuild for a different runtime rather than
 reusing an incompatible artifact. This replaces the earlier full-object pickle

@@ -3,10 +3,19 @@
 from pathlib import Path
 import unittest
 
+from address_segmentation import AddressMatcher
+from address_segmentation.model import MatcherConfig
 from Group_01.Group_01 import Solution
+from tools.benchmark_solution import load_solution_class
 from tools.evaluate_teacher_v2 import load_teacher_v2
 
 CASES = {
+    "123 Sử Hy Nhna, Thủy Xunâ, Hếu": ("Sử Hy Nhan", "Thủy Xuân", "Huế"),
+    "123 Phan Bội Chuâ, Lào Cia, Hếu": ("Phan Bội Châu", "Lào Cai", "Huế"),
+    "123 Cầu Dứa - Phú Nôgn, Tam Thahn, Ninh Bìhn": ("Cầu Dứa - Phú Nông", "Tam Thanh", "Ninh Bình"),
+    "123 ĐDC 05, Bắc Knạ, Cần Tơh": ("ĐCD 05", "Bắc Kạn", "Cần Thơ"),
+    "Hếu": (None, None, None),
+    "TP Hếu": (None, None, "Huế"),
     # damaged, reordered, shortened or glued names
     "12 Âu Cơ, Cao Xajnh, Lào Cai": ("Âu Cơ", "Cao Xanh", "Lào Cai"),
     "42 U V Khiêm, Phường Bồ Đề, Hà Nội": ("Ung Văn Khiêm", "Bồ Đề", "Hà Nội"),
@@ -42,6 +51,40 @@ SHORT_PROVINCES = {
 
 
 class GuessTests(unittest.TestCase):
+    def test_hcm_in_separate_components(self):
+        root = Path(__file__).resolve().parents[1]
+        labels, _, _ = load_teacher_v2(root / "teacher-info/v2_2_level_address")
+        for cls in (Solution, load_solution_class(root / "Group_01/Group_01.ipynb")):
+            solution = cls(labels["province"], labels["ward"], labels["street"])
+            for form in ("hcm", "tp. hcm", "t.p. hcm", "t.p.hcm"):
+                self.assertEqual(solution.process(form), dict(street=None, ward=None, province="Hồ Chí Minh"))
+                for address in (f"{form}, Phường Bồ Đề, Âu Cơ", f"Âu Cơ, {form}, Phường Bồ Đề",
+                                f"{form} 12 Âu Cơ Phường Bồ Đề", f"Phường Bồ Đề {form} 12 Âu Cơ",
+                                f"Âu Cơ, Phường Bồ Đề, {form}", f"Âu Cơ P. Bồ Đề {form}"):
+                    with self.subTest(address=address):
+                        self.assertEqual(solution.process(address),
+                                         dict(street="Âu Cơ", ward="Bồ Đề", province="Hồ Chí Minh"))
+            for address in ("Phường hcm", "Đường hcm, Bồ Đề"):
+                self.assertIsNone(solution.process(address)["province"])
+
+    def test_numeric_fallback_preserves_digits(self):
+        root = Path(__file__).resolve().parents[1]
+        labels, _, _ = load_teacher_v2(root / "teacher-info/v2_2_level_address")
+        matcher = AddressMatcher(labels["street"], labels["ward"], labels["province"],
+                                 config=MatcherConfig(enable_guess=True))
+        for text, street in (("AN10", "NA10"), ("ĐDC 05", "ĐCD 05"), ("ql13", "Quốc Lộ 13"),
+                             ("ĐCD5", "ĐCD 05"), ("ĐX49", "ĐX - 049"), ("B 5", "B5"),
+                             ("D35E", "D3-5E"), ("QL4D", "Quốc Lộ 4D"), ("3T2", "3 Tháng 2"),
+                             ("cmt8", "Cách Mạng Tháng 8"), ("cmt 8", "Cách Mạng Tháng 8")):
+            self.assertEqual(matcher.identify(text)["street"], street, text)
+        for text in ("ĐCD 50", "ĐCD 005", "ĐCD 0 5", "ĐCD 5-2", "Số 96", "Đường 3 Tháng 3",
+                     "AN01", "QL4", "HS6ĐCMT8"):
+            self.assertIsNone(matcher.identify(text + ", Bồ Đề, Hà Nội")["street"], text)
+        for text, street in (("ĐC 1x", "ĐC 10"), ("Hải Âu y", "Hải Âu 4"), ("B5z", "B5"),
+                             ("Quốc Lộ 4z", None), ("Số 9z", None), ("Phong Bắc z", None)):
+            address = f"Ngõ 12A {text}, Phường Bồ Đề, Tỉnh Hà Nội"
+            self.assertEqual(matcher.identify(address)["street"], street, text)
+
     def test_guess_and_missing_fields(self):
         root = Path(__file__).resolve().parents[1]
         labels, _, _ = load_teacher_v2(root / "teacher-info/v2_2_level_address")
