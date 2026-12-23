@@ -25,7 +25,7 @@ API = '''    def __init__(
             cleaned = []
             seen = set()
             for item in (items or ()):
-                if not isinstance(item, str) or not item.strip():
+                if not isinstance(item, str) or len(item) > self.MAX_INPUT_CHARS or not item.strip():
                     continue
                 if not self.tokenize_label(item)[0]:
                     continue
@@ -45,6 +45,8 @@ API = '''    def __init__(
         gc.collect()
 
     def process(self, s: str):
+        if not isinstance(s, str):
+            return {"street": None, "ward": None, "province": None}
         try:
             return self._matcher.identify(s)
         except Exception:

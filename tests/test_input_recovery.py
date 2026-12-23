@@ -37,6 +37,73 @@ class InputRecoveryTests(unittest.TestCase):
         repeated = "".join(f"Lê Duẩn {i}, " for i in range(1000))
         self.check(repeated, "Lê Duẩn")
 
+    def test_oversized_input_keeps_both_ends_and_source_offsets(self):
+        head = "Đường Lê Duẩn, "
+        tail = ", Phường Bồ Đề, Tỉnh Hưng Yên"
+        for noise in ("a" * 1_000_000, "x/2" * 5000, "a" + "\u0315" * 8000 + "\u0300" * 8000,
+                      " ".join(f"z{i}" for i in range(5000))):
+            text = head + noise + tail
+            trace = self.check(text, "Lê Duẩn", "Bồ Đề", "Hưng Yên")
+            self.assertTrue(trace["budgets"]["exhaustion_flags"]["input_chars"])
+            for stage in ("retrieved", "verified", "retained"):
+                for candidate in trace[stage]:
+                    self.assertIn(candidate["label"], text[slice(*candidate["span"])])
+        self.check(head.rstrip() + "a" * 1500 + ",Bồ Đề,Hà Nội", "Lê Duẩn", "Bồ Đề", "Hà Nội")
+        trace = self.check("a" * 500 + tail, None, "Bồ Đề", "Hưng Yên")
+        self.assertTrue(trace["budgets"]["exhaustion_flags"]["token_chars"])
+        # Never stitch together a name across discarded text.
+        for size in (80, 5000):
+            pad = " ".join(f"z{i}" for i in range(29))
+            text = pad + " Lê " + " ".join(map(str, range(size))) + " Duẩn " + pad
+            self.assertIsNone(self.solution.process(text)["street"])
+
+    def test_glued_markers_do_not_hide_longer_names_or_codes(self):
+        for address, street, ward, province in (
+            ("123 Đường Võ Văn TruyệnPhường Quy Nhơn TâyTỉnh Hà Nội", "Võ Văn Truyện", "Quy Nhơn Tây", "Hà Nội"),
+            ("123 Đường D3-5EPhường Tô HiệuTỉnh Ninh Bình", "D3-5E", "Tô Hiệu", "Ninh Bình"),
+            ("123 Đường Quốc Lộ 4DPhuong Cao XanhTinh Thái Nguyên", "Quốc Lộ 4D", "Cao Xanh", "Thái Nguyên"),
+            ("123 Đường Song HàoP. Quy Nhơn ĐôngTP. Bắc Ninh", "Song Hào", "Quy Nhơn Đông", "Bắc Ninh"),
+            ("123 Đường Châu Văn ĐặngP. Hà Giang 1TP. Thanh Hóa", "Châu Văn Đặng", "Hà Giang 1", "Thanh Hóa"),
+        ):
+            self.check(address, street, ward, province)
+        literal = AddressMatcher(streets=["AnPhường", "An"])
+        self.assertEqual(literal.identify("Đường AnPhường")["street"], "AnPhường")
+
+    def test_decomposed_glued_markers_retain_offsets(self):
+        for text, street, ward, province in (
+            ("123 Đường Thụy KhuêPhường Bồ ĐềTỉnh Tuyên Quang", "Thụy Khuê", "Bồ Đề", "Tuyên Quang"),
+            ("Đường 3 Tháng 2Xã Lào CaiTỉnh Lào Cai", "3 Tháng 2", "Lào Cai", "Lào Cai"),
+            ("123 Đường Số 4CPhường Phong DinhThành phố Đà Nẵng", "Số 4C", "Phong Dinh", "Đà Nẵng"),
+        ):
+            address = unicodedata.normalize("NFD", text)
+            trace = self.check(address, street, ward, province)
+            for c in trace["retained"]:
+                self.assertIn(c["label"], unicodedata.normalize("NFC", address[slice(*c["span"])]))
+
+    def test_landmark_does_not_hide_an_explicit_ward_or_move_its_span(self):
+        text = "12 Lê Duẩn, gần trường ABC Phường Bồ Đề, Hà Nội"
+        trace = self.check(text, "Lê Duẩn", "Bồ Đề", "Hà Nội")
+        ward = next(c for c in trace["retained"] if c["field"] == "ward")
+        self.assertEqual(text[slice(*ward["span"])], "Phường Bồ Đề")
+        self.check("12 Lê Duẩn, đối diện Nguyễn Trãi, Hà Nội", "Lê Duẩn", None, "Hà Nội")
+
+    def test_mixed_script_initials_respect_dictionary_literals(self):
+        self.check("12 Lê Duẩn, Phường Bồ Đề, ТР. НСМ", "Lê Duẩn", "Bồ Đề", "Hồ Chí Minh")
+        self.assertEqual(AddressMatcher(streets=["НСМ", "HCM"]).identify("Đường НСМ")["street"], "НСМ")
+
+    def test_marked_known_words_are_not_rewritten_as_another_ward(self):
+        for name, expected in (("Tân Định", None), ("Hà Đông", None),
+                               ("Tân Nihn", "Tân Ninh"), ("Hạ Logn", "Hạ Long")):
+            text = f"Đường Âu Cơ, Phường {name}, Tỉnh Hưng Yên"
+            self.assertEqual(self.solution.process(text),
+                             dict(street="Âu Cơ", ward=expected, province="Hưng Yên"))
+
+    def test_retry_cannot_reuse_street_suffix_as_ward(self):
+        for middle, ward in (("", None), (", Phường Bình Dương", "Bình Dương")):
+            text = f"461 ại lộ Bình Dương{middle}, TPHồ Chí Minh"
+            self.assertEqual(self.solution.process(text),
+                             dict(street="Đại lộ Bình Dương", ward=ward, province="Hồ Chí Minh"))
+
     def test_missing_separators_and_edit_types(self):
         for address in (
             "123 Phạm Viết Cháhn Cẩm ệL Đà Nẵgn",

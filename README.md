@@ -15,6 +15,7 @@ python3.14 -m tools.build_submission --group Group_01
 python3.14 -m tools.evaluate_teacher_v2 --output reports/teacher-v2/package.json
 python3.14 -m tools.probe_teacher_v2 --boundaries --output reports/teacher-v2/boundaries.json
 python3.14 -m tools.probe_teacher_v2 --recombined --output reports/teacher-v2/recombined.json
+python3.12 -m tools.stress_inputs --solution Group_01/Group_01.ipynb --fuzz 10000
 python3.14 -m tools.benchmark_solution --solution Group_01/Group_01.py --output reports/teacher-v2/public-314.json
 ```
 
@@ -22,7 +23,7 @@ python3.14 -m tools.benchmark_solution --solution Group_01/Group_01.py --output 
 
 The notebook preserves the teacher's grading cells and clears saved outputs. The Python file is importable with the standard library alone. Running it as a script also runs the grader, whose public downloads require `gdown` and whose workbook uses pandas and XlsxWriter.
 
-The [boundary and timing review](docs/private-trial-review.md) covers the latest fixes, operation limits, and steps to reproduce the comparisons on the fixed public inventories. The [v2 implementation report](docs/teacher-v2-results.md) covers earlier benchmarks and the remaining Colab check.
+The [input stress review](docs/input-stress.md) covers current limits, oversized inputs and tests for failures hidden by the submission wrapper. The [boundary and timing review](docs/private-trial-review.md) and [v2 implementation report](docs/teacher-v2-results.md) cover earlier benchmarks.
 
 ---
 

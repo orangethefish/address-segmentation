@@ -29,6 +29,22 @@ def one_edit(text):
 
 
 class DenseRetrievalTests(unittest.TestCase):
+    def test_dense_initials_and_fuzzy_overflow_keep_independent_fields(self):
+        labels = ["Nguyễn Thanh Tân" + "".join(s) for s in product("abcdefghij", repeat=3)]
+        matcher = AddressMatcher(streets=labels, wards=["Bồ Đề"], provinces=["Hải Dương"],
+                                 config=MatcherConfig(enable_guess=True))
+        tail = ", Phường Bồ Đề, Tỉnh Hải Dương"
+        expected = dict(street=None, ward="Bồ Đề", province="Hải Dương")
+        for short in ("Đường NTT", "Đường n t t", "ĐNTT"):
+            result, trace = matcher.identify_with_trace(short + tail)
+            self.assertEqual(result, expected)
+            self.assertFalse(any(c["path"] == "abbreviation" for c in trace["retrieved"]))
+        self.assertEqual(matcher.identify(labels[0] + tail), {**expected, "street": labels[0]})
+        result, trace = matcher.identify_with_trace("Đường Nguyễn Thanh Tânzaa" + tail)
+        self.assertEqual(result, expected)
+        self.assertTrue(trace["budgets"]["exhaustion_flags"]["candidates_per_span"])
+        self.assertEqual(trace["budgets"]["counts"]["verifications"], 0)
+
     def test_separated_damage_and_required_indels_are_pruned(self):
         form = ApproximateIndex(Catalog(streets=['abcdefghijklmno']))._forms[0]
         # Each pair passes the old character-count and missing-trigram-count

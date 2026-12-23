@@ -36,9 +36,12 @@ from address_segmentation.approximate import (
 from address_segmentation.catalog import Catalog
 from address_segmentation.guess import guess_missing, guess_names
 from address_segmentation.model import Candidate, MatcherConfig
-from address_segmentation.normalize import MAX_RECOVERY_TOKENS, Token, address_view, bound_repetitions
+from address_segmentation.normalize import (
+    INPUT_EDGE, MAX_INPUT_CHARS, MAX_LITERAL_TOKENS, MAX_RECOVERY_TOKENS, MAX_RECOVERY_WORD_CHARS,
+    Token, address_view, bound_repetitions, input_edges, literal_edges,
+)
 from address_segmentation.retrieve import retrieve_candidates
-from address_segmentation.select import select_candidates
+from address_segmentation.select import select_candidates, spans_overlap
 from address_segmentation.typing import TypingIndex, recover_typing, typed_markers
 
 
@@ -133,7 +136,11 @@ class AddressMatcher:
         self, address: str, retry: bool = True
     ) -> tuple[dict[str, str | None], list[Candidate], list[Candidate], list[Candidate], dict[str, Any], dict[str, Any]]:
         """Internal unified execution pipeline for identify and identify_with_trace."""
-        if len(address) >= 512:
+        input_limits = {}
+        if len(address) > MAX_INPUT_CHARS:
+            address = input_edges(address)
+            input_limits["input_chars"] = True
+        if retry and len(address) >= 192:
             address = bound_repetitions(address, max(self._catalog.max_tokens, self._config.top_k) + 2)
         address, tokens = address_view(address, self._catalog)
         if not tokens or self._catalog.max_tokens == 0:
@@ -165,14 +172,22 @@ class AddressMatcher:
                     "verifications": self._config.max_verifications,
                     "candidates_per_span": self._config.max_candidates_per_span,
                 },
-                "exhausted": False,
+                "exhausted": bool(input_limits),
+                "exhaustion_flags": input_limits,
             }
             return empty_result, [], [], [], empty_selection, empty_budgets
 
+        if len(tokens) > MAX_LITERAL_TOKENS:
+            address, tokens = literal_edges(address, tokens)
         if self._config.enable_typing:
             tokens = typed_markers(tokens, self._catalog)
+        if len(tokens) > MAX_RECOVERY_TOKENS:
+            input_limits["input_tokens"] = True
+        if any(len(t.text) > MAX_RECOVERY_WORD_CHARS for t in tokens):
+            input_limits["token_chars"] = True
         compact = self._typing_index.compact if self._config.enable_compact else None
-        address, inferred_fields = infer_components(address, tokens, self._approx_index, self._catalog, compact)
+        if not input_limits:
+            address, inferred_fields = infer_components(address, tokens, self._approx_index, self._catalog, compact)
         # 1. Exact and folded retrieval (Stage C)
         exact_retrieved = retrieve_candidates(
             tokens, self._catalog, self._config, address
@@ -180,8 +195,7 @@ class AddressMatcher:
 
         # 2. Fast path for full exact address with no suspicious tail
         fully_covered = self._is_full_exact_fast_path(address, tokens, exact_retrieved)
-        over_limit = len(tokens) > MAX_RECOVERY_TOKENS
-        if fully_covered or over_limit or not (self._config.enable_fuzzy or self._typing_index):
+        if fully_covered or input_limits or not (self._config.enable_fuzzy or self._typing_index):
             all_retrieved = exact_retrieved
             all_verified = exact_retrieved
             budget_trace: dict[str, Any] = {
@@ -197,16 +211,14 @@ class AddressMatcher:
                     "verifications": self._config.max_verifications,
                     "candidates_per_span": self._config.max_candidates_per_span,
                 },
-                "exhausted": False,
+                "exhausted": bool(input_limits),
+                "exhaustion_flags": input_limits,
             }
             result, retained, selection_trace = select_candidates(
                 all_verified, self._config, fully_covered=fully_covered
             )
-            if self._guess_names and retry and None in result.values():
+            if self._guess_names and retry and not input_limits and None in result.values():
                 guess_missing(address, tokens, result, retained, self._guess_names)
-            if over_limit:
-                budget_trace["exhausted"] = True
-                budget_trace["exhaustion_flags"] = {"input_tokens": True}
             return (
                 result,
                 all_retrieved,
@@ -237,7 +249,8 @@ class AddressMatcher:
                     1, self._config.max_candidates_per_span - max(1, self._config.max_candidates_per_span // 8)))
             (fuzzy_retrieved, fuzzy_verified, budget_trace, exhausted_fields,
              suspicious_to_abstain) = recover_fuzzy_candidates(
-                span_data, fuzzy_config, self._approx_index)
+                span_data, fuzzy_config, self._approx_index,
+                vocabulary=self._guess_names[2] if self._guess_names else None)
             budget_trace["limits"]["candidates_per_span"] = self._config.max_candidates_per_span
         if self._typing_index is not None:
             remaining_postings = self._config.max_postings - budget_trace["counts"]["postings"]
@@ -301,7 +314,8 @@ class AddressMatcher:
         if self._guess_names and retry and None in result.values():
             # "Trần Hưng ĐạoP.Bồ Đề" and "Nguyễn, Văn Cừ": split glued words, ignore commas, look once more.
             plain = " ".join(split_glued(address).replace(",", " ").split())
-            if plain != address:
+            if (plain != address and len(plain) <= MAX_INPUT_CHARS
+                    and not budget_trace["exhausted"] and len(tokens) <= 24):
                 again = self._execute_pipeline(plain, retry=False)
                 # Both texts hold the same characters apart from spaces and commas: count those to map a place back.
                 solid = [i for i, ch in enumerate(address) if not ch.isspace() and ch != ","]
@@ -309,8 +323,16 @@ class AddressMatcher:
                     if (c.path in ("exact", "folded") and again[0][c.field] == c.label
                             and result[c.field] is None):
                         left, right = (len("".join(plain[:pos].split())) for pos in (c.start, c.end))
+                        if not 0 <= left < right <= len(solid):
+                            continue
+                        mapped = replace(c, start=solid[left], end=solid[right-1] + 1)
+                        # A second parse must not reuse part of an accepted
+                        # street (e.g. Bình Dương in Đại lộ Bình Dương) as a ward.
+                        if any(result[other.field] == other.label and spans_overlap(mapped, other)
+                               for other in retained):
+                            continue
                         result[c.field] = c.label
-                        retained = [*retained, replace(c, start=solid[left], end=solid[right-1] + 1)]
+                        retained = [*retained, mapped]
             guess_missing(address, tokens, result, retained, self._guess_names)
 
         # Record budget exhaustion in selection rejection reasons if field is null
@@ -375,4 +397,10 @@ class AddressMatcher:
             "selection": selection_trace,
             "budgets": budget_trace,
         }
+        if len(address) > MAX_INPUT_CHARS:
+            delta = len(address) - MAX_INPUT_CHARS
+            for stage in ("retrieved", "verified", "retained"):
+                for candidate in trace[stage]:
+                    if candidate["span"][0] > INPUT_EDGE:
+                        candidate["span"] = [pos + delta for pos in candidate["span"]]
         return fresh_result, trace

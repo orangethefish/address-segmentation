@@ -196,7 +196,34 @@ HOUSE_PREFIXES = frozenset(("so", "ngo", "ngach", "hem", "kiet"))
 # Consume one required space. The body also accepts whitespace, so a second
 # greedy run here would rescan it for every possible split if ')' is missing.
 DELIVERY_NOTE = re.compile(r"\(\s*(?:gần|gửi từ|đối diện|cạnh)\s[^()]*\)\s*$", re.IGNORECASE)
+LANDMARK = re.compile(r"(?<=[,;\n])[ \t]*(?:gần|đối diện|cạnh)[ \t][^,;\n]*(?=[,;\n])", re.IGNORECASE)
+AFTER_LANDMARK = re.compile(r"\b(?:phường|phuong|xã|xa|tỉnh|tinh|thành phố|thanh pho|tp)\b|\bp\.", re.IGNORECASE)
+CYRILLIC_INITIALS = re.compile(r"\b[A-ZАВЕКМНОРСТХ]{2,5}\b")
+INITIAL_TRANSLATION = str.maketrans("АВЕКМНОРСТХ", "ABEKMHOPCTX")
 REPEATED_BLOCK = re.compile(r"(?<![^\s,;])([^\s,;][^\n]{0,62}?[\s,;])\1{11,}")
+
+# Bound the input before regex matching or Unicode normalization. Pasted
+# noise can precede or follow an address, so preserve both ends.
+INPUT_EDGE = 384
+MAX_INPUT_CHARS = 2 * INPUT_EDGE + 1
+MAX_RECOVERY_WORD_CHARS = 96
+MAX_RECOVERY_TOKENS = 40
+MAX_LITERAL_TOKENS = 60
+
+
+def input_edges(address):
+    """Keep whole words and prefer nearby component boundaries at both cuts."""
+    head, tail = address[:INPUT_EDGE], address[-INPUT_EDGE:]
+
+    def boundary(text):
+        for i, ch in enumerate(text[:48]):
+            if ch in ",;\n|":
+                return i
+        return next((i for i, ch in enumerate(text) if ch.isspace() or ch in ",;|"), len(text))
+
+    left, right = boundary(head[::-1]), boundary(tail)
+    # Fixed positions let diagnostics map suffix offsets back to the source.
+    return head[:INPUT_EDGE-left] + " " * left + "," + " " * right + tail[right:]
 
 
 def bound_repetitions(address, keep):
@@ -246,9 +273,45 @@ def split_house_prefix(address, tokens, catalog):
         break
 
 
-# Above this many tokens, keep scanning for literal names throughout the
-# address but skip abbreviation buckets and approximate recovery.
-MAX_RECOVERY_TOKENS = 160
+def literal_edges(address, tokens):
+    """Separate two bounded token windows without shifting character offsets."""
+    half = MAX_LITERAL_TOKENS // 2
+    cut = tokens[half].start
+    return address[:cut] + "," + address[cut+1:], tokens[:half] + tokens[-half:]
+
+
+# A capitalized marker can be glued to the preceding name, even a code
+# ending in an uppercase letter ("Số 4CPhường ..."). Split before retrieval
+# so a shorter literal such as "Quy Nhơn" cannot mask "Quy Nhơn Tây".
+GLUED_MARKER = re.compile(r"(?:Phường|Phuong|Tỉnh|Tinh|Đường|Xã|Xa|Thành|Thanh|TP|P|Đ)$")
+
+
+def split_trailing_markers(address, tokens, catalog):
+    result = []
+    for i, token in enumerate(tokens):
+        if len(token.text) < 2 or not token.folded.endswith(("phuong", "tinh", "duong", "xa", "thanh", "p", "d")):
+            result.append(token)
+            continue
+        hit = GLUED_MARKER.search(unicodedata.normalize("NFC", token.text))
+        if (not hit or not hit.start() or catalog.window_lengths(token.folded)
+                or (hit[0] in ("TP", "P", "Đ") and not address.startswith(".", token.end))
+                or (hit[0] in ("Thành", "Thanh") and
+                    (i + 1 >= len(tokens) or tokens[i+1].folded != "pho"
+                     or not address[token.end:tokens[i+1].start].isspace()))):
+            result.append(token)
+            continue
+        # Marker initials are single code points even in NFD. Locate the
+        # capital in the original token to retain decomposed accent offsets.
+        cut = token.start + token.text.rfind(hit[0][0])
+        if cut <= token.start or address[cut-1] == "/":
+            result.append(token)
+            continue
+        for start, end in ((token.start, cut), (cut, token.end)):
+            text = address[start:end]
+            nfc = normalize_nfc(text).casefold()
+            result.append(Token(text, nfc, fold_accents(nfc), start, end))
+    return result
+
 
 def adjacent_swaps(word):
     for i in range(1, len(word)):
@@ -274,13 +337,27 @@ def address_view(address: str, catalog):
         address = DELIVERY_NOTE.sub("", address)
     if "|" in address:
         address = address.replace("|", ",")
+    # An explicitly delimited landmark is a reference, not another field.
+    # Blank it without moving the remaining source spans.
+    def blank_landmark(match):
+        marker = AFTER_LANDMARK.search(match[0])
+        end = marker.start() if marker else len(match[0])
+        return " " * end + match[0][end:]
+
+    address = LANDMARK.sub(blank_landmark, address)
+    if any("А" <= c <= "Я" for c in address):
+        # OCR sometimes mixes scripts in initials ("ТP. НN"). Preserve
+        # literal dictionary keys and avoid transliterating arbitrary names.
+        address = CYRILLIC_INITIALS.sub(
+            lambda m: m[0] if catalog.window_lengths(m[0].casefold()) else m[0].translate(INITIAL_TRANSLATION),
+            address)
     if "." in address:
         address = DOTTED_CITY.sub("TP. ", address)
     # Keep literal labels that contain punctuation, e.g. Bà Rịa - Vũng Tàu.
     cuts = {m.start() for m in FIELD_DASH.finditer(address)}
     if "/" in address:
         cuts.update(m.start() for m in FIELD_SLASH.finditer(address))
-    tokens = tokenize(address)
+    tokens = split_trailing_markers(address, tokenize(address), catalog)
     split_house_prefix(address, tokens, catalog)
     if cuts:
         for i, token in enumerate(tokens):
@@ -313,6 +390,6 @@ def address_view(address: str, catalog):
                         cuts.difference_update(range(token.start, window[-1].end))
         if cuts:
             address = "".join("," if pos in cuts else c for pos, c in enumerate(address))
-            tokens = tokenize(address)
+            tokens = split_trailing_markers(address, tokenize(address), catalog)
             split_house_prefix(address, tokens, catalog)
     return address, tokens

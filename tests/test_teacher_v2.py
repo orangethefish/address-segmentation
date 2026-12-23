@@ -145,6 +145,15 @@ class TeacherDataTests(unittest.TestCase):
 
 
 class SubmissionTests(unittest.TestCase):
+    def test_abnormal_inventory_row_and_non_string_requests(self):
+        from Group_01.Group_01 import Solution
+
+        solution = Solution(["Hà Nội"], ["Bồ Đề"], [None, "a" * 1_000_000, "Lê Duẩn"])
+        self.assertEqual(len(solution._matcher.catalog.entries), 3)
+        for value in (None, 123, [], {}, b"address"):
+            self.assertEqual(solution.process(value), result())
+        self.assertEqual(solution.process("Lê Duẩn, Bồ Đề, Hà Nội"), result("Lê Duẩn", "Bồ Đề", "Hà Nội"))
+
     def test_build_structure_and_clean_installation(self):
         with TemporaryDirectory() as directory:
             path = build_submission("Group_72", directory)

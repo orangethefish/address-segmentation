@@ -33,7 +33,7 @@ class Solution:
             cleaned = []
             seen = set()
             for item in (items or ()):
-                if not isinstance(item, str) or not item.strip():
+                if not isinstance(item, str) or len(item) > self.MAX_INPUT_CHARS or not item.strip():
                     continue
                 if not self.tokenize_label(item)[0]:
                     continue
@@ -53,6 +53,8 @@ class Solution:
         gc.collect()
 
     def process(self, s: str):
+        if not isinstance(s, str):
+            return {"street": None, "ward": None, "province": None}
         try:
             return self._matcher.identify(s)
         except Exception:
@@ -209,7 +211,38 @@ class Solution:
 
     DELIVERY_NOTE = re.compile('\\(\\s*(?:gần|gửi từ|đối diện|cạnh)\\s[^()]*\\)\\s*$', re.IGNORECASE)
 
+    LANDMARK = re.compile('(?<=[,;\\n])[ \\t]*(?:gần|đối diện|cạnh)[ \\t][^,;\\n]*(?=[,;\\n])', re.IGNORECASE)
+
+    AFTER_LANDMARK = re.compile('\\b(?:phường|phuong|xã|xa|tỉnh|tinh|thành phố|thanh pho|tp)\\b|\\bp\\.', re.IGNORECASE)
+
+    CYRILLIC_INITIALS = re.compile('\\b[A-ZАВЕКМНОРСТХ]{2,5}\\b')
+
+    INITIAL_TRANSLATION = str.maketrans('АВЕКМНОРСТХ', 'ABEKMHOPCTX')
+
     REPEATED_BLOCK = re.compile('(?<![^\\s,;])([^\\s,;][^\\n]{0,62}?[\\s,;])\\1{11,}')
+
+    INPUT_EDGE = 384
+
+    MAX_INPUT_CHARS = 2 * INPUT_EDGE + 1
+
+    MAX_RECOVERY_WORD_CHARS = 96
+
+    MAX_RECOVERY_TOKENS = 40
+
+    MAX_LITERAL_TOKENS = 60
+
+    @staticmethod
+    def input_edges(address):
+        """Keep whole words and prefer nearby component boundaries at both cuts."""
+        head, tail = (address[:Solution.INPUT_EDGE], address[-Solution.INPUT_EDGE:])
+
+        def boundary(text):
+            for i, ch in enumerate(text[:48]):
+                if ch in ',;\n|':
+                    return i
+            return next((i for i, ch in enumerate(text) if ch.isspace() or ch in ',;|'), len(text))
+        left, right = (boundary(head[::-1]), boundary(tail))
+        return head[:Solution.INPUT_EDGE - left] + ' ' * left + ',' + ' ' * right + tail[right:]
 
     @staticmethod
     def bound_repetitions(address, keep):
@@ -250,7 +283,35 @@ class Solution:
             tokens[i:i + 1] = [Solution.Token(number, number.casefold(), number.casefold(), first.start, cut), Solution.Token(suffix, Solution.normalize_nfc(suffix).casefold(), folded_suffix, cut, first.end)]
             break
 
-    MAX_RECOVERY_TOKENS = 160
+    @staticmethod
+    def literal_edges(address, tokens):
+        """Separate two bounded token windows without shifting character offsets."""
+        half = Solution.MAX_LITERAL_TOKENS // 2
+        cut = tokens[half].start
+        return (address[:cut] + ',' + address[cut + 1:], tokens[:half] + tokens[-half:])
+
+    GLUED_MARKER = re.compile('(?:Phường|Phuong|Tỉnh|Tinh|Đường|Xã|Xa|Thành|Thanh|TP|P|Đ)$')
+
+    @staticmethod
+    def split_trailing_markers(address, tokens, catalog):
+        result = []
+        for i, token in enumerate(tokens):
+            if len(token.text) < 2 or not token.folded.endswith(('phuong', 'tinh', 'duong', 'xa', 'thanh', 'p', 'd')):
+                result.append(token)
+                continue
+            hit = Solution.GLUED_MARKER.search(unicodedata.normalize('NFC', token.text))
+            if not hit or not hit.start() or catalog.window_lengths(token.folded) or (hit[0] in ('TP', 'P', 'Đ') and (not address.startswith('.', token.end))) or (hit[0] in ('Thành', 'Thanh') and (i + 1 >= len(tokens) or tokens[i + 1].folded != 'pho' or (not address[token.end:tokens[i + 1].start].isspace()))):
+                result.append(token)
+                continue
+            cut = token.start + token.text.rfind(hit[0][0])
+            if cut <= token.start or address[cut - 1] == '/':
+                result.append(token)
+                continue
+            for start, end in ((token.start, cut), (cut, token.end)):
+                text = address[start:end]
+                nfc = Solution.normalize_nfc(text).casefold()
+                result.append(Solution.Token(text, nfc, Solution.fold_accents(nfc), start, end))
+        return result
 
     @staticmethod
     def adjacent_swaps(word):
@@ -277,12 +338,20 @@ class Solution:
             address = Solution.DELIVERY_NOTE.sub('', address)
         if '|' in address:
             address = address.replace('|', ',')
+
+        def blank_landmark(match):
+            marker = Solution.AFTER_LANDMARK.search(match[0])
+            end = marker.start() if marker else len(match[0])
+            return ' ' * end + match[0][end:]
+        address = Solution.LANDMARK.sub(blank_landmark, address)
+        if any(('А' <= c <= 'Я' for c in address)):
+            address = Solution.CYRILLIC_INITIALS.sub(lambda m: m[0] if catalog.window_lengths(m[0].casefold()) else m[0].translate(Solution.INITIAL_TRANSLATION), address)
         if '.' in address:
             address = Solution.DOTTED_CITY.sub('TP. ', address)
         cuts = {m.start() for m in Solution.FIELD_DASH.finditer(address)}
         if '/' in address:
             cuts.update((m.start() for m in Solution.FIELD_SLASH.finditer(address)))
-        tokens = Solution.tokenize(address)
+        tokens = Solution.split_trailing_markers(address, Solution.tokenize(address), catalog)
         Solution.split_house_prefix(address, tokens, catalog)
         if cuts:
             for i, token in enumerate(tokens):
@@ -306,7 +375,7 @@ class Solution:
                             cuts.difference_update(range(token.start, window[-1].end))
             if cuts:
                 address = ''.join((',' if pos in cuts else c for pos, c in enumerate(address)))
-                tokens = Solution.tokenize(address)
+                tokens = Solution.split_trailing_markers(address, Solution.tokenize(address), catalog)
                 Solution.split_house_prefix(address, tokens, catalog)
         return (address, tokens)
 
@@ -709,6 +778,16 @@ class Solution:
         yield from recovery_markers.values()
 
     @staticmethod
+    def bounded_entries(entries):
+        """Do not expand very common initials or a large spelling collision.
+
+        Selection compares overlapping candidates in pairs. Drop the whole bucket
+        rather than letting an arbitrary prefix of it create a unique winner.
+        Literal and accent-folded lookups have independent buckets.
+        """
+        return entries if len(entries) <= 32 else ()
+
+    @staticmethod
     def numeric_continuation(tokens, end_index, address):
         """Keep numeric groups together within a component, including 05-2 and 05.2."""
         if end_index >= len(tokens) or not tokens[end_index].folded.isdigit():
@@ -721,7 +800,7 @@ class Solution:
         if body.folded.count('/') != 1 or not body.folded.replace('/', '').isdigit() or catalog.lookup_body_folded((body.folded,)):
             return
         day, month = body.folded.split('/')
-        for entry in catalog.lookup_body_folded((day, 'thang', month)):
+        for entry in Solution.bounded_entries(catalog.lookup_body_folded((day, 'thang', month))):
             if entry.field == 'street':
                 yield Solution.Candidate(entry, start, body.end, 'abbreviation', score=55.0, context_marker=True, reasons=('month_abbreviation',))
 
@@ -737,7 +816,7 @@ class Solution:
             for marker in Solution.joined_markers(tokens, index, address, catalog=catalog):
                 if marker.field == 'street' and '/' in marker.body.folded and (not Solution.numeric_continuation(tokens, index + 1, address)):
                     yield from Solution.month_aliases(catalog, marker.body, marker.start)
-                for entry in catalog.lookup_body_initials(marker.body.folded):
+                for entry in Solution.bounded_entries(catalog.lookup_body_initials(marker.body.folded)):
                     if entry.field == marker.field and Solution.accepts_marker(entry, marker.word) and marker.body.text.isupper() and (not (entry.field == 'street' and Solution.numeric_continuation(tokens, index + 1, address))) and (tokens[index].folded != 'tth'):
                         yield Solution.Candidate(entry, marker.start, marker.body.end, 'abbreviation', score=45.0, context_marker=True, reasons=('joined_marker', 'body_initials'))
                 for length in catalog.window_lengths(marker.body.folded):
@@ -753,7 +832,7 @@ class Solution:
                     nfc = tuple((t.nfc for t in window))
                     folded = tuple((t.folded for t in window))
                     exact_ids = {entry.entry_id for entry in catalog.lookup_body_exact(nfc)}
-                    for entry in catalog.lookup_body_folded(folded):
+                    for entry in Solution.bounded_entries(catalog.lookup_body_folded(folded)):
                         if entry.field != marker.field or not Solution.accepts_marker(entry, marker.word):
                             continue
                         exact_body = entry.entry_id in exact_ids
@@ -927,7 +1006,7 @@ class Solution:
                     if marker is not None or (Solution.follows_house_number(tokens, i, address) and at_comp_end):
                         slash_key = (f'{token.folded}/{next_tok.folded}',)
                         matched_slash = False
-                        for entry in catalog.lookup_body_exact(slash_key):
+                        for entry in Solution.bounded_entries(catalog.lookup_body_exact(slash_key)):
                             if entry.field != 'street':
                                 continue
                             if marker is not None and (not Solution.accepts_marker(entry, tokens_by_start[marker[0]].folded)):
@@ -935,7 +1014,7 @@ class Solution:
                             matched_slash = True
                             raw_candidates.append(Solution.Candidate(entry=entry, start=marker[0] if marker else token.start, end=next_tok.end, path='abbreviation', score=55.0 if marker else 40.0, context_marker=marker is not None, reasons=('hyphen_slash_alias',)))
                         if not matched_slash and marker is not None:
-                            for entry in catalog.lookup_body_folded((token.folded, 'thang', next_tok.folded)):
+                            for entry in Solution.bounded_entries(catalog.lookup_body_folded((token.folded, 'thang', next_tok.folded))):
                                 if entry.field == 'street' and Solution.accepts_marker(entry, tokens_by_start[marker[0]].folded):
                                     raw_candidates.append(Solution.Candidate(entry=entry, start=marker[0], end=next_tok.end, path='abbreviation', score=55.0, context_marker=True, reasons=('hyphen_slash_alias', 'month_abbreviation')))
             for length in catalog.window_lengths(token.folded):
@@ -957,7 +1036,7 @@ class Solution:
                         elif window_folded[0] == 'dt' and i + 1 < num_tokens and tokens[i + 1].folded.isdigit() and (len(tokens[i + 1].folded) >= 7) and (not any((c in address[body_end_char:tokens[i + 1].start] for c in ',;\n'))):
                             suppress_bare_initial = True
                     if not suppress_bare_initial:
-                        for entry in catalog.lookup_province_initials(window_folded[0]):
+                        for entry in Solution.bounded_entries(catalog.lookup_province_initials(window_folded[0])):
                             if Solution.conflicts_with_marker(tokens, i, entry.field, address):
                                 continue
                             marker_word = tokens_by_start[marker_info[0]].folded if marker_info else None
@@ -978,12 +1057,12 @@ class Solution:
                             continue
                         marker = Solution.find_preceding_marker(tokens, i, 'street', address)
                         raw_candidates.append(Solution.Candidate(entry, marker[0] if marker else body_start_char, body_end_char, 'abbreviation', score=55.0 if marker else 40.0, context_marker=marker is not None, reasons=('unpadded_code',)))
-                exact_full = catalog.lookup_exact(window_nfc)
+                exact_full = Solution.bounded_entries(catalog.lookup_exact(window_nfc))
                 if not exact_full and length >= 3 and ('đ' in window_nfc[1:-1]):
                     pos = window_nfc.index('đ', 1)
                     if address.startswith('.', window[pos].end):
                         expanded = window_nfc[:pos] + ('đường',) + window_nfc[pos + 1:]
-                        for entry in catalog.lookup_exact(expanded):
+                        for entry in Solution.bounded_entries(catalog.lookup_exact(expanded)):
                             if entry.field == 'street' and (not Solution.conflicts_with_marker(tokens, i, entry.field, address)):
                                 raw_candidates.append(Solution.Candidate(entry, body_start_char, body_end_char, 'abbreviation', score=55.0, context_marker=True, reasons=('embedded_marker',)))
                 exact_full_ids = set()
@@ -1004,7 +1083,7 @@ class Solution:
                     score = (Solution.FULL_EXACT_SCORE if has_marker else Solution.BARE_EXACT_SCORE) + (5.0 if entry.has_prefix else 0.0)
                     reasons = ('exact_full',) + (('marker',) if has_marker else ())
                     raw_candidates.append(Solution.Candidate(entry=entry, start=cand_start, end=body_end_char, path='exact', cost=0, score=score, context_marker=has_marker, reasons=reasons))
-                folded_full = catalog.lookup_folded(window_folded)
+                folded_full = Solution.bounded_entries(catalog.lookup_folded(window_folded))
                 for entry in folded_full:
                     if Solution.conflicts_with_marker(tokens, i, entry.field, address):
                         continue
@@ -1023,7 +1102,7 @@ class Solution:
                     score = (Solution.FULL_FOLDED_SCORE if has_marker else Solution.BARE_FOLDED_SCORE) + (5.0 if entry.has_prefix else 0.0)
                     reasons = ('folded_full',) + (('marker',) if has_marker else ())
                     raw_candidates.append(Solution.Candidate(entry=entry, start=cand_start, end=body_end_char, path='folded', cost=0, score=score, context_marker=has_marker, reasons=reasons))
-                exact_body = catalog.lookup_body_exact(window_nfc)
+                exact_body = Solution.bounded_entries(catalog.lookup_body_exact(window_nfc))
                 exact_body_ids = set()
                 for entry in exact_body:
                     if Solution.conflicts_with_marker(tokens, i, entry.field, address):
@@ -1046,7 +1125,7 @@ class Solution:
                         score = Solution.BODY_FOLDED_WITH_MARKER_SCORE if has_marker else Solution.BARE_FOLDED_SCORE
                     reasons = ('exact_body',) + (('marker',) if has_marker else ())
                     raw_candidates.append(Solution.Candidate(entry=entry, start=cand_start, end=body_end_char, path=path, cost=0, score=score, context_marker=has_marker, reasons=reasons))
-                folded_body = catalog.lookup_body_folded(window_folded)
+                folded_body = Solution.bounded_entries(catalog.lookup_body_folded(window_folded))
                 for entry in folded_body:
                     if Solution.conflicts_with_marker(tokens, i, entry.field, address):
                         continue
@@ -1084,7 +1163,7 @@ class Solution:
                     continue
                 initials_key = ''.join((word[0] for word in observed))
                 obs0 = observed[0]
-                for entry in catalog.lookup_body_initials(initials_key):
+                for entry in Solution.bounded_entries(catalog.lookup_body_initials(initials_key)):
                     body = entry.body_folded_tokens
                     if len(body) != length or observed == body or (not body[0].startswith(obs0)):
                         continue
@@ -1102,7 +1181,7 @@ class Solution:
                 following = tokens[i + 1] if i + 1 < num_tokens else None
                 if following and following.folded.isalpha() and address[token.end:following.start].isspace() and any((e.body_folded_tokens[-1] == following.folded for e in catalog.lookup_body_initials(token.folded + following.folded[0]))):
                     continue
-                for entry in catalog.lookup_body_initials(token.folded):
+                for entry in Solution.bounded_entries(catalog.lookup_body_initials(token.folded)):
                     if Solution.conflicts_with_marker(tokens, i, entry.field, address):
                         continue
                     marker = Solution.find_preceding_marker(tokens, i, entry.field, address)
@@ -1128,7 +1207,7 @@ class Solution:
                         continue
                     initials_key = ''.join((word[0] for word in observed))
                     obs0 = observed[0]
-                    for entry in catalog.lookup_body_initials(initials_key):
+                    for entry in Solution.bounded_entries(catalog.lookup_body_initials(initials_key)):
                         if entry.field != marker.field or not Solution.accepts_marker(entry, marker.word):
                             continue
                         body = entry.body_folded_tokens
@@ -2032,7 +2111,7 @@ class Solution:
         return (spans, exhausted, suspicious)
 
     @staticmethod
-    def recover_fuzzy_candidates(span_data: 'tuple[list[CandidateSpan], bool, list[Candidate]]', config: 'MatcherConfig', approx_index: 'ApproximateIndex') -> 'tuple[list[Candidate], list[Candidate], dict[str, Any], set[str], list[Candidate]]':
+    def recover_fuzzy_candidates(span_data: 'tuple[list[CandidateSpan], bool, list[Candidate]]', config: 'MatcherConfig', approx_index: 'ApproximateIndex', *, vocabulary=None) -> 'tuple[list[Candidate], list[Candidate], dict[str, Any], set[str], list[Candidate]]':
         """Execute bounded approximate recovery using trigrams and thresholded OSA.
 
         Returns:
@@ -2123,6 +2202,8 @@ class Solution:
                                 if span_grams is None:
                                     span_grams = set(Solution.extract_trigrams(span_folded))
                                 form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                                if len(form_gram_hits) > config.max_candidates_per_span:
+                                    break
                         else:
                             seen_add = seen_forms.add
                             for tf in chunk:
@@ -2146,6 +2227,8 @@ class Solution:
                                 if span_grams is None:
                                     span_grams = set(Solution.extract_trigrams(span_folded))
                                 form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                                if len(form_gram_hits) > config.max_candidates_per_span:
+                                    break
                     else:
                         for tf in chunk:
                             if seen_forms is not None:
@@ -2162,23 +2245,27 @@ class Solution:
                             if span_grams is None:
                                 span_grams = set(Solution.extract_trigrams(span_folded))
                             form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                            if len(form_gram_hits) > config.max_candidates_per_span:
+                                break
+                    if len(form_gram_hits) > config.max_candidates_per_span:
+                        break
                     if exhausted_here:
                         postings_exhausted = True
                         exhausted_fields.update(fields)
                         break
-                if postings_exhausted:
+                if postings_exhausted or len(form_gram_hits) > config.max_candidates_per_span:
                     break
+            if len(form_gram_hits) > config.max_candidates_per_span:
+                candidates_per_span_exhausted = True
+                max_cands_in_span = config.max_candidates_per_span
+                exhausted_fields.update(fields)
+                continue
             if not form_gram_hits:
                 continue
             sorted_forms = sorted(form_gram_hits.keys(), key=lambda f: (-form_gram_hits[f], abs(f.length - span_len), f.entry.entry_id, f.form_type))
             cand_count = len(sorted_forms)
-            if cand_count > config.max_candidates_per_span:
-                candidates_per_span_exhausted = True
-                exhausted_fields.update((form.entry.field for form in sorted_forms))
-                sorted_forms = sorted_forms[:config.max_candidates_per_span]
-            retained_count = len(sorted_forms)
-            if retained_count > max_cands_in_span:
-                max_cands_in_span = retained_count
+            if cand_count > max_cands_in_span:
+                max_cands_in_span = cand_count
             span_retrieved: 'list[Candidate]' = []
             for form in sorted_forms:
                 cand = Solution.Candidate(entry=form.entry, start=span.start, end=span.end, path='fuzzy', cost=0, score=0.0, context_marker=span.has_marker, reasons=('retrieved_fuzzy',))
@@ -2226,11 +2313,17 @@ class Solution:
                     target = ' '.join(target_words)
                     accent_bonus = False
                     if observed != span_folded and target != form.folded_text:
+                        folded_words = form.entry.folded_tokens if full else form.entry.body_folded_tokens
                         if dist == 2 and len(span.words) == len(target_words):
-                            changed = [(word, name) for word, name in zip(span.words, form.entry.folded_tokens if full else form.entry.body_folded_tokens) if word.folded != name]
+                            changed = [(word, name) for word, name in zip(span.words, folded_words) if word.folded != name]
                             if len(changed) == 1 and changed[0][0].nfc != changed[0][0].folded and (min(len(changed[0][0].folded), len(changed[0][1])) <= 3):
                                 continue
-                        accent_bonus = dist == 1 and cand_count > 1 and (Solution.thresholded_osa_distance(observed, target, 1) == 1)
+                        check_spelling = dist == 1 and span.has_marker and vocabulary and all((w.nfc in vocabulary for w in span.words)) and (len(span.words) == len(target_words)) and any((w.nfc != w.folded and w.folded != name for w, name in zip(span.words, folded_words)))
+                        if dist == 1 and (cand_count > 1 or check_spelling):
+                            same_edit = Solution.thresholded_osa_distance(observed, target, 1) == 1
+                            if check_spelling and (not same_edit):
+                                continue
+                            accent_bonus = cand_count > 1 and same_edit
                     has_marker = span.has_marker or (form.form_type == 'full' and form.entry.has_prefix)
                     if form.form_type == 'full':
                         base_score = (70.0 if has_marker else 50.0) + (5.0 if form.entry.has_prefix else 0.0)
@@ -2520,6 +2613,27 @@ class Solution:
 
     MAX_COMPARISONS = 3000
 
+    MAX_CLOSE_MATCHES = 64
+
+    @staticmethod
+    def closest_names(text, names, floor, remaining):
+        """Apply the same ranking as get_close_matches, with bounded full comparisons."""
+        if len(text) > 64 or not remaining:
+            return ((), remaining)
+        matcher = SequenceMatcher(None, '', text)
+        ranked = []
+        for name in names:
+            matcher.set_seq1(name)
+            if matcher.real_quick_ratio() < floor or matcher.quick_ratio() < floor:
+                continue
+            if not remaining:
+                return ((), 0)
+            remaining -= 1
+            score = matcher.ratio()
+            if score >= floor:
+                ranked.append((score, name))
+        return ([name for _, name in sorted(ranked, reverse=True)[:4]], remaining)
+
     @staticmethod
     def numeric_shapes(words, catalog):
         """Abbreviate letters only. Keep every numeric group, including leading zeros."""
@@ -2662,7 +2776,8 @@ class Solution:
                     break
         known, guesses, budget = (dict(result), [], Solution.MAX_COMPARISONS)
         parts = [p for p in parts if ''.join((w.folded for w in p[1])) not in Solution.NAMELESS and (not all((w.folded in Solution.NAMELESS for w in p[1])))]
-        views = [(k, owner, words) for k, (owner, words) in enumerate(parts)]
+        remaining = Solution.MAX_CLOSE_MATCHES
+        views = [(k, owner, words) for k, (owner, words) in enumerate(parts)] if len(parts) <= 6 else []
         views += [(k, Solution.MARKER_FIELD_BY_ENDING[marker[0]], words[1:]) for k, owner, words in views if owner is None and len(words) > 1 and (marker := get_close_matches(words[0].folded, Solution.FULL_MARKERS, 1))]
         first_separator = Solution.COMPONENT_SEPARATOR.search(address)
         for k, owner, words in views:
@@ -2675,15 +2790,16 @@ class Solution:
             usual = 'street' if leading else 'province' if words[-1].end == tokens[-1].end else 'ward'
             bare = max((SequenceMatcher(None, text, m).ratio() for m in Solution.FULL_MARKERS)) if owner is None and len(words) == 1 else 0
             for place, field in enumerate(Solution.GUESS_ORDER):
-                stray = owner not in (None, field) and known.get(owner)
+                stray = owner not in (None, field, 'province') and known.get(owner)
                 if result[field] is not None or not (owner in (None, field) or stray) or len(names[field]) > budget:
                     continue
                 budget -= len(names[field])
-                for name in get_close_matches(text, names[field], 4, Solution.GUESS_FLOOR[owner is not None]):
+                matches, remaining = Solution.closest_names(text, names[field], Solution.GUESS_FLOOR[owner is not None], remaining)
+                for name in matches:
                     score = SequenceMatcher(None, text, name).ratio()
                     if score >= bare:
                         score += 0.001 * place - 0.02 * (field != usual) - Solution.STRAY * bool(stray)
-                        for nfc, label, target_numbers in names[field][name]:
+                        for nfc, label, target_numbers in Solution.bounded_entries(names[field][name]):
                             if numbers != target_numbers:
                                 continue
                             same = SequenceMatcher(None, accented, nfc).ratio()
@@ -2769,31 +2885,38 @@ class Solution:
 
         def _execute_pipeline(self, address: str, retry: bool=True) -> 'tuple[dict[str, str | None], list[Candidate], list[Candidate], list[Candidate], dict[str, Any], dict[str, Any]]':
             """Internal unified execution pipeline for identify and identify_with_trace."""
-            if len(address) >= 512:
+            input_limits = {}
+            if len(address) > Solution.MAX_INPUT_CHARS:
+                address = Solution.input_edges(address)
+                input_limits['input_chars'] = True
+            if retry and len(address) >= 192:
                 address = Solution.bound_repetitions(address, max(self._catalog.max_tokens, self._config.top_k) + 2)
             address, tokens = Solution.address_view(address, self._catalog)
             if not tokens or self._catalog.max_tokens == 0:
                 empty_result: dict[str, str | None] = {'street': None, 'ward': None, 'province': None}
                 empty_selection: dict[str, Any] = {'best_score': 0.0, 'ambiguous_fields': [], 'pruned_fields': [], 'rejection_reasons': {'street': 'no_candidates', 'ward': 'no_candidates', 'province': 'no_candidates'}}
-                empty_budgets: dict[str, Any] = {'counts': {'fuzzy_spans': 0, 'postings': 0, 'verifications': 0, 'candidates_per_span': 0}, 'limits': {'fuzzy_spans': self._config.max_fuzzy_spans, 'postings': self._config.max_postings, 'verifications': self._config.max_verifications, 'candidates_per_span': self._config.max_candidates_per_span}, 'exhausted': False}
+                empty_budgets: dict[str, Any] = {'counts': {'fuzzy_spans': 0, 'postings': 0, 'verifications': 0, 'candidates_per_span': 0}, 'limits': {'fuzzy_spans': self._config.max_fuzzy_spans, 'postings': self._config.max_postings, 'verifications': self._config.max_verifications, 'candidates_per_span': self._config.max_candidates_per_span}, 'exhausted': bool(input_limits), 'exhaustion_flags': input_limits}
                 return (empty_result, [], [], [], empty_selection, empty_budgets)
+            if len(tokens) > Solution.MAX_LITERAL_TOKENS:
+                address, tokens = Solution.literal_edges(address, tokens)
             if self._config.enable_typing:
                 tokens = Solution.typed_markers(tokens, self._catalog)
+            if len(tokens) > Solution.MAX_RECOVERY_TOKENS:
+                input_limits['input_tokens'] = True
+            if any((len(t.text) > Solution.MAX_RECOVERY_WORD_CHARS for t in tokens)):
+                input_limits['token_chars'] = True
             compact = self._typing_index.compact if self._config.enable_compact else None
-            address, inferred_fields = Solution.infer_components(address, tokens, self._approx_index, self._catalog, compact)
+            if not input_limits:
+                address, inferred_fields = Solution.infer_components(address, tokens, self._approx_index, self._catalog, compact)
             exact_retrieved = Solution.retrieve_candidates(tokens, self._catalog, self._config, address)
             fully_covered = self._is_full_exact_fast_path(address, tokens, exact_retrieved)
-            over_limit = len(tokens) > Solution.MAX_RECOVERY_TOKENS
-            if fully_covered or over_limit or (not (self._config.enable_fuzzy or self._typing_index)):
+            if fully_covered or input_limits or (not (self._config.enable_fuzzy or self._typing_index)):
                 all_retrieved = exact_retrieved
                 all_verified = exact_retrieved
-                budget_trace: dict[str, Any] = {'counts': {'fuzzy_spans': 0, 'postings': 0, 'verifications': 0, 'candidates_per_span': 0}, 'limits': {'fuzzy_spans': self._config.max_fuzzy_spans, 'postings': self._config.max_postings, 'verifications': self._config.max_verifications, 'candidates_per_span': self._config.max_candidates_per_span}, 'exhausted': False}
+                budget_trace: dict[str, Any] = {'counts': {'fuzzy_spans': 0, 'postings': 0, 'verifications': 0, 'candidates_per_span': 0}, 'limits': {'fuzzy_spans': self._config.max_fuzzy_spans, 'postings': self._config.max_postings, 'verifications': self._config.max_verifications, 'candidates_per_span': self._config.max_candidates_per_span}, 'exhausted': bool(input_limits), 'exhaustion_flags': input_limits}
                 result, retained, selection_trace = Solution.select_candidates(all_verified, self._config, fully_covered=fully_covered)
-                if self._guess_names and retry and (None in result.values()):
+                if self._guess_names and retry and (not input_limits) and (None in result.values()):
                     Solution.guess_missing(address, tokens, result, retained, self._guess_names)
-                if over_limit:
-                    budget_trace['exhausted'] = True
-                    budget_trace['exhaustion_flags'] = {'input_tokens': True}
                 return (result, all_retrieved, all_verified, retained, selection_trace, budget_trace)
             span_data = Solution.extract_spans(address, tokens, exact_retrieved, self._config.max_fuzzy_spans, inferred_fields)
             fuzzy_retrieved, fuzzy_verified = ([], [])
@@ -2803,7 +2926,7 @@ class Solution:
                 fuzzy_config = self._config
                 if self._typing_index is not None:
                     fuzzy_config = replace(self._config, max_candidates_per_span=max(1, self._config.max_candidates_per_span - max(1, self._config.max_candidates_per_span // 8)))
-                fuzzy_retrieved, fuzzy_verified, budget_trace, exhausted_fields, suspicious_to_abstain = Solution.recover_fuzzy_candidates(span_data, fuzzy_config, self._approx_index)
+                fuzzy_retrieved, fuzzy_verified, budget_trace, exhausted_fields, suspicious_to_abstain = Solution.recover_fuzzy_candidates(span_data, fuzzy_config, self._approx_index, vocabulary=self._guess_names[2] if self._guess_names else None)
                 budget_trace['limits']['candidates_per_span'] = self._config.max_candidates_per_span
             if self._typing_index is not None:
                 remaining_postings = self._config.max_postings - budget_trace['counts']['postings']
@@ -2846,14 +2969,19 @@ class Solution:
             result, retained, selection_trace = Solution.select_candidates(all_verified, self._config)
             if self._guess_names and retry and (None in result.values()):
                 plain = ' '.join(Solution.split_glued(address).replace(',', ' ').split())
-                if plain != address:
+                if plain != address and len(plain) <= Solution.MAX_INPUT_CHARS and (not budget_trace['exhausted']) and (len(tokens) <= 24):
                     again = self._execute_pipeline(plain, retry=False)
                     solid = [i for i, ch in enumerate(address) if not ch.isspace() and ch != ',']
                     for c in again[3]:
                         if c.path in ('exact', 'folded') and again[0][c.field] == c.label and (result[c.field] is None):
                             left, right = (len(''.join(plain[:pos].split())) for pos in (c.start, c.end))
+                            if not 0 <= left < right <= len(solid):
+                                continue
+                            mapped = replace(c, start=solid[left], end=solid[right - 1] + 1)
+                            if any((result[other.field] == other.label and Solution.spans_overlap(mapped, other) for other in retained)):
+                                continue
                             result[c.field] = c.label
-                            retained = [*retained, replace(c, start=solid[left], end=solid[right - 1] + 1)]
+                            retained = [*retained, mapped]
                 Solution.guess_missing(address, tokens, result, retained, self._guess_names)
             for f in exhausted_fields:
                 if result[f] is None:

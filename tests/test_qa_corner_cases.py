@@ -26,12 +26,8 @@ SOLUTIONS = {key: Solution(d["province"], d["ward"], d["street"]) for key, d in 
 ALL_CASES = build_corner_cases()
 
 
-# The closest-name guess (address_segmentation/guess.py) recovers damaged names at the
-# price of these unlisted or ambiguous ones; the QA answers above stay untouched.
-# DL11 (Cyrillic letters) and MF10 failed before the guess existed.
+# Keep the original QA answers for the two unresolved selection trade-offs.
 KNOWN_WRONG = {
-    "MF01_unlisted_ward_tan_dinh", "MF08_unlisted_street_ha_dong_cross",
-    "MF10_missing_ward_second_street_steals", "DL11_cyrillic_homoglyph", "SL04_legacy_tp_nha_trang_hijacks",
     "SL05_folded_longer_kills_exact_shorter",
     "SL07_conjunction_has_prefix_asymmetry",
 }

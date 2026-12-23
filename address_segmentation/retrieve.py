@@ -152,6 +152,16 @@ def joined_markers(tokens: list[Token], index: int, address: str, *, catalog: "C
     yield from recovery_markers.values()
 
 
+def bounded_entries(entries):
+    """Do not expand very common initials or a large spelling collision.
+
+    Selection compares overlapping candidates in pairs. Drop the whole bucket
+    rather than letting an arbitrary prefix of it create a unique winner.
+    Literal and accent-folded lookups have independent buckets.
+    """
+    return entries if len(entries) <= 32 else ()
+
+
 def numeric_continuation(tokens, end_index, address):
     """Keep numeric groups together within a component, including 05-2 and 05.2."""
     if end_index >= len(tokens) or not tokens[end_index].folded.isdigit():
@@ -165,7 +175,7 @@ def month_aliases(catalog, body, start):
             or catalog.lookup_body_folded((body.folded,))):
         return
     day, month = body.folded.split("/")
-    for entry in catalog.lookup_body_folded((day, "thang", month)):
+    for entry in bounded_entries(catalog.lookup_body_folded((day, "thang", month))):
         if entry.field == "street":
             yield Candidate(entry, start, body.end, "abbreviation", score=55.0,
                             context_marker=True, reasons=("month_abbreviation",))
@@ -184,7 +194,7 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
             if (marker.field == "street" and "/" in marker.body.folded
                     and not numeric_continuation(tokens, index + 1, address)):
                 yield from month_aliases(catalog, marker.body, marker.start)
-            for entry in catalog.lookup_body_initials(marker.body.folded):
+            for entry in bounded_entries(catalog.lookup_body_initials(marker.body.folded)):
                 if (entry.field == marker.field and accepts_marker(entry, marker.word)
                         and marker.body.text.isupper()
                         # Keep the number attached to street codes. Reading
@@ -209,7 +219,7 @@ def _retrieve_joined(tokens, catalog, address, literal_candidates):
                 nfc = tuple(t.nfc for t in window)
                 folded = tuple(t.folded for t in window)
                 exact_ids = {entry.entry_id for entry in catalog.lookup_body_exact(nfc)}
-                for entry in catalog.lookup_body_folded(folded):
+                for entry in bounded_entries(catalog.lookup_body_folded(folded)):
                     if entry.field != marker.field or not accepts_marker(entry, marker.word):
                         continue
                     exact_body = entry.entry_id in exact_ids
@@ -432,7 +442,7 @@ def retrieve_candidates(
                 if marker is not None or (follows_house_number(tokens, i, address) and at_comp_end):
                     slash_key = (f"{token.folded}/{next_tok.folded}",)
                     matched_slash = False
-                    for entry in catalog.lookup_body_exact(slash_key):
+                    for entry in bounded_entries(catalog.lookup_body_exact(slash_key)):
                         if entry.field != "street":
                             continue
                         if marker is not None and not accepts_marker(entry, tokens_by_start[marker[0]].folded):
@@ -448,7 +458,7 @@ def retrieve_candidates(
                             reasons=("hyphen_slash_alias",),
                         ))
                     if not matched_slash and marker is not None:
-                        for entry in catalog.lookup_body_folded((token.folded, "thang", next_tok.folded)):
+                        for entry in bounded_entries(catalog.lookup_body_folded((token.folded, "thang", next_tok.folded))):
                             if entry.field == "street" and accepts_marker(entry, tokens_by_start[marker[0]].folded):
                                 raw_candidates.append(Candidate(
                                     entry=entry,
@@ -485,7 +495,7 @@ def retrieve_candidates(
                           and not any(c in address[body_end_char:tokens[i + 1].start] for c in ",;\n")):
                         suppress_bare_initial = True
                 if not suppress_bare_initial:
-                    for entry in catalog.lookup_province_initials(window_folded[0]):
+                    for entry in bounded_entries(catalog.lookup_province_initials(window_folded[0])):
                         if conflicts_with_marker(tokens, i, entry.field, address):
                             continue
                         marker_word = tokens_by_start[marker_info[0]].folded if marker_info else None
@@ -542,14 +552,14 @@ def retrieve_candidates(
                         context_marker=marker is not None, reasons=("unpadded_code",)))
 
             # --- 1. Full matches ---
-            exact_full = catalog.lookup_exact(window_nfc)
+            exact_full = bounded_entries(catalog.lookup_exact(window_nfc))
             if not exact_full and length >= 3 and "đ" in window_nfc[1:-1]:
                 # Expand an internal Đ. only if the entire name, including
                 # the alley and its number, occurs literally in the catalog.
                 pos = window_nfc.index("đ", 1)
                 if address.startswith(".", window[pos].end):
                     expanded = window_nfc[:pos] + ("đường",) + window_nfc[pos+1:]
-                    for entry in catalog.lookup_exact(expanded):
+                    for entry in bounded_entries(catalog.lookup_exact(expanded)):
                         if entry.field == "street" and not conflicts_with_marker(tokens, i, entry.field, address):
                             raw_candidates.append(Candidate(
                                 entry, body_start_char, body_end_char, "abbreviation", score=55.0,
@@ -592,7 +602,7 @@ def retrieve_candidates(
                     )
                 )
 
-            folded_full = catalog.lookup_folded(window_folded)
+            folded_full = bounded_entries(catalog.lookup_folded(window_folded))
             for entry in folded_full:
                 if conflicts_with_marker(tokens, i, entry.field, address):
                     continue
@@ -631,7 +641,7 @@ def retrieve_candidates(
                 )
 
             # --- 2. Body matches for entries with canonical prefixes ---
-            exact_body = catalog.lookup_body_exact(window_nfc)
+            exact_body = bounded_entries(catalog.lookup_body_exact(window_nfc))
             exact_body_ids = set()
             for entry in exact_body:
                 if conflicts_with_marker(tokens, i, entry.field, address):
@@ -667,7 +677,7 @@ def retrieve_candidates(
                     )
                 )
 
-            folded_body = catalog.lookup_body_folded(window_folded)
+            folded_body = bounded_entries(catalog.lookup_body_folded(window_folded))
             for entry in folded_body:
                 if conflicts_with_marker(tokens, i, entry.field, address):
                     continue
@@ -729,7 +739,7 @@ def retrieve_candidates(
             # concatenated initial letter of every token in observed.
             initials_key = "".join(word[0] for word in observed)
             obs0 = observed[0]
-            for entry in catalog.lookup_body_initials(initials_key):
+            for entry in bounded_entries(catalog.lookup_body_initials(initials_key)):
                 body = entry.body_folded_tokens
                 if len(body) != length or observed == body or not body[0].startswith(obs0):
                     continue
@@ -759,7 +769,7 @@ def retrieve_candidates(
                     and any(e.body_folded_tokens[-1] == following.folded
                             for e in catalog.lookup_body_initials(token.folded + following.folded[0]))):
                 continue  # "BT Ngô" is Bùi Thiện Ngô, not BT.
-            for entry in catalog.lookup_body_initials(token.folded):
+            for entry in bounded_entries(catalog.lookup_body_initials(token.folded)):
                 if conflicts_with_marker(tokens, i, entry.field, address):
                     continue
                 marker = find_preceding_marker(tokens, i, entry.field, address)
@@ -793,7 +803,7 @@ def retrieve_candidates(
                     continue
                 initials_key = "".join(word[0] for word in observed)
                 obs0 = observed[0]
-                for entry in catalog.lookup_body_initials(initials_key):
+                for entry in bounded_entries(catalog.lookup_body_initials(initials_key)):
                     if entry.field != marker.field or not accepts_marker(entry, marker.word):
                         continue
                     body = entry.body_folded_tokens

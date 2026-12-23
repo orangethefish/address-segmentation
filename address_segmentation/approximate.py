@@ -763,6 +763,7 @@ def recover_fuzzy_candidates(
     span_data: tuple[list[CandidateSpan], bool, list[Candidate]],
     config: MatcherConfig,
     approx_index: ApproximateIndex,
+    *, vocabulary=None,
 ) -> tuple[
     list[Candidate],
     list[Candidate],
@@ -874,6 +875,8 @@ def recover_fuzzy_candidates(
                             if span_grams is None:
                                 span_grams = set(extract_trigrams(span_folded))
                             form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                            if len(form_gram_hits) > config.max_candidates_per_span:
+                                break
                     else:
                         seen_add = seen_forms.add
                         for tf in chunk:
@@ -900,6 +903,8 @@ def recover_fuzzy_candidates(
                             if span_grams is None:
                                 span_grams = set(extract_trigrams(span_folded))
                             form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                            if len(form_gram_hits) > config.max_candidates_per_span:
+                                break
                 else:
                     for tf in chunk:
                         if seen_forms is not None:
@@ -922,14 +927,25 @@ def recover_fuzzy_candidates(
                         if span_grams is None:
                             span_grams = set(extract_trigrams(span_folded))
                         form_gram_hits[tf] = len(span_grams.intersection(tf.trigrams))
+                        if len(form_gram_hits) > config.max_candidates_per_span:
+                            break
 
+                # Reserve the whole chunk against the posting limit, but stop
+                # scanning once the shortlist cannot possibly be complete.
+                if len(form_gram_hits) > config.max_candidates_per_span:
+                    break
                 if exhausted_here:
                     postings_exhausted = True
                     exhausted_fields.update(fields)
                     break
-            if postings_exhausted:
+            if postings_exhausted or len(form_gram_hits) > config.max_candidates_per_span:
                 break
 
+        if len(form_gram_hits) > config.max_candidates_per_span:
+            candidates_per_span_exhausted = True
+            max_cands_in_span = config.max_candidates_per_span
+            exhausted_fields.update(fields)
+            continue
         if not form_gram_hits:
             continue
 
@@ -945,14 +961,8 @@ def recover_fuzzy_candidates(
         )
 
         cand_count = len(sorted_forms)
-        if cand_count > config.max_candidates_per_span:
-            candidates_per_span_exhausted = True
-            exhausted_fields.update(form.entry.field for form in sorted_forms)
-            sorted_forms = sorted_forms[: config.max_candidates_per_span]
-
-        retained_count = len(sorted_forms)
-        if retained_count > max_cands_in_span:
-            max_cands_in_span = retained_count
+        if cand_count > max_cands_in_span:
+            max_cands_in_span = cand_count
 
         # 4. Record retrieved candidates BEFORE distance rejection for retrieval recall
         span_retrieved: list[Candidate] = []
@@ -1032,16 +1042,26 @@ def recover_fuzzy_candidates(
                 target = " ".join(target_words)
                 accent_bonus = False
                 if observed != span_folded and target != form.folded_text:
+                    folded_words = form.entry.folded_tokens if full else form.entry.body_folded_tokens
                     if dist == 2 and len(span.words) == len(target_words):
-                        changed = [(word, name) for word, name in zip(
-                                       span.words, form.entry.folded_tokens if full else form.entry.body_folded_tokens)
+                        changed = [(word, name) for word, name in zip(span.words, folded_words)
                                    if word.folded != name]
                         if (len(changed) == 1 and changed[0][0].nfc != changed[0][0].folded
                                 and min(len(changed[0][0].folded), len(changed[0][1])) <= 3):
                             continue
-                    # Accent-preserving one-edit evidence resolves folded collisions.
-                    accent_bonus = (dist == 1 and cand_count > 1
-                                    and thresholded_osa_distance(observed, target, 1) == 1)
+                    # A complete marked name made of known accented words can
+                    # be unlisted. Do not turn Định into Ninh or Hà Đông into
+                    # Hạ Long on the strength of a single *folded* edit.
+                    check_spelling = (dist == 1 and span.has_marker and vocabulary
+                                      and all(w.nfc in vocabulary for w in span.words)
+                                      and len(span.words) == len(target_words)
+                                      and any(w.nfc != w.folded and w.folded != name
+                                              for w, name in zip(span.words, folded_words)))
+                    if dist == 1 and (cand_count > 1 or check_spelling):
+                        same_edit = thresholded_osa_distance(observed, target, 1) == 1
+                        if check_spelling and not same_edit:
+                            continue
+                        accent_bonus = cand_count > 1 and same_edit
                 has_marker = span.has_marker or (
                     form.form_type == "full" and form.entry.has_prefix
                 )

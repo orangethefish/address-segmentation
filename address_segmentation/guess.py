@@ -12,7 +12,7 @@ import re
 from address_segmentation.approximate import COMPONENT_SEPARATOR, name_start, protected_tokens
 from address_segmentation.normalize import HOUSE_NUMBER, HOUSE_PREFIXES, adjacent_swaps, tokenize_label
 from address_segmentation.retrieve import (
-    MARKER_ENDINGS, MARKER_FIELD_BY_ENDING, conflicts_with_marker, find_preceding_marker, joined_markers,
+    MARKER_ENDINGS, MARKER_FIELD_BY_ENDING, bounded_entries, conflicts_with_marker, find_preceding_marker, joined_markers,
 )
 
 GUESS_ORDER = ("street", "ward", "province")
@@ -27,6 +27,27 @@ CITIES = {"hanoi", "hochiminh", "danang", "haiphong", "cantho", "hue"}  # a labe
 OTHER_NAMES = {"hochiminh": ("sg", "saigon", "hcmc"), "hue": ("tth", "tthue", "thuathienhue"), "hanoi": ("thudo",)}
 COMMON = {"danang", "quangninh", "thainguyen", "laocai"}  # the usual reading of ĐN, QN, TN and LC
 MAX_COMPARISONS = 3000  # names compared per address, so long lists stay inside the time limit
+MAX_CLOSE_MATCHES = 64  # full similarity calculations after cheap length/count checks
+
+
+def closest_names(text, names, floor, remaining):
+    """Apply the same ranking as get_close_matches, with bounded full comparisons."""
+    if len(text) > 64 or not remaining:
+        return (), remaining
+    matcher = SequenceMatcher(None, "", text)
+    ranked = []
+    for name in names:
+        matcher.set_seq1(name)
+        if matcher.real_quick_ratio() < floor or matcher.quick_ratio() < floor:
+            continue
+        if not remaining:
+            # No reliable ranking of this field if the scan was incomplete.
+            return (), 0
+        remaining -= 1
+        score = matcher.ratio()
+        if score >= floor:
+            ranked.append((score, name))
+    return [name for _, name in sorted(ranked, reverse=True)[:4]], remaining
 
 
 def numeric_shapes(words, catalog):
@@ -203,7 +224,9 @@ def guess_missing(address, tokens, result, retained, tables):
     known, guesses, budget = dict(result), [], MAX_COMPARISONS
     parts = [p for p in parts if "".join(w.folded for w in p[1]) not in NAMELESS
              and not all(w.folded in NAMELESS for w in p[1])]
-    views = [(k, owner, words) for k, (owner, words) in enumerate(parts)]
+    remaining = MAX_CLOSE_MATCHES
+    # Too many unrelated fragments for a useful similarity guess.
+    views = [(k, owner, words) for k, (owner, words) in enumerate(parts)] if len(parts) <= 6 else []
     # "Phưiờng Mỹ Tho": also compare the text without a misspelt marker.
     views += [(k, MARKER_FIELD_BY_ENDING[marker[0]], words[1:]) for k, owner, words in views
               if owner is None and len(words) > 1 and (marker := get_close_matches(words[0].folded, FULL_MARKERS, 1))]
@@ -220,15 +243,18 @@ def guess_missing(address, tokens, result, retained, tables):
         # A lone word nearer to a marker than to every label is a damaged marker, not a name.
         bare = max(SequenceMatcher(None, text, m).ratio() for m in FULL_MARKERS) if owner is None and len(words) == 1 else 0
         for place, field in enumerate(GUESS_ORDER):
-            stray = owner not in (None, field) and known.get(owner)  # "P. Đà Nẵng" once the ward is known
+            # A city before a separately identified province can be a legacy
+            # district. Its TP marker is not evidence for a missing ward.
+            stray = owner not in (None, field, "province") and known.get(owner)
             if result[field] is not None or not (owner in (None, field) or stray) or len(names[field]) > budget:
                 continue
             budget -= len(names[field])
-            for name in get_close_matches(text, names[field], 4, GUESS_FLOOR[owner is not None]):
+            matches, remaining = closest_names(text, names[field], GUESS_FLOOR[owner is not None], remaining)
+            for name in matches:
                 score = SequenceMatcher(None, text, name).ratio()
                 if score >= bare:
                     score += 0.001 * place - 0.02 * (field != usual) - STRAY * bool(stray)
-                    for nfc, label, target_numbers in names[field][name]:
+                    for nfc, label, target_numbers in bounded_entries(names[field][name]):
                         # Generic similarity must not undo the strict numeric
                         # checks (e.g. ĐCD 50 vs ĐCD 05, Số 96 vs Số 6).
                         if numbers != target_numbers:
