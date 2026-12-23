@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from address_segmentation.model import Candidate, MatcherConfig
 from address_segmentation.normalize import HOUSE_NUMBER, Token, fold_accents, is_combining_mark, normalize_nfc
+from address_segmentation.verify import thresholded_osa_distance
 
 if TYPE_CHECKING:
     from address_segmentation.catalog import Catalog, CatalogEntry
@@ -266,6 +267,11 @@ def is_valid_marker_delimiter(sep: str) -> bool:
     return "\n" not in sep and all(c.isspace() or c in ".:-" for c in sep)
 
 
+def is_city_word(word: str) -> bool:
+    """Thành, or Thành with one slip: hành, Thnàh, Thàng."""
+    return len(word) > 3 and word.isalpha() and thresholded_osa_distance(word, "thanh", 1) <= 1
+
+
 def find_preceding_marker(
     tokens: list[Token],
     body_start_idx: int,
@@ -291,7 +297,8 @@ def find_preceding_marker(
         tok2 = tokens[body_start_idx - 2]
         sep2 = address[tok2.end : prev_tok.start]
         if is_valid_marker_delimiter(sep2):
-            if field == "street" and (tok2.folded, prev_tok.folded) == ("thanh", "pho"):
+            if (field == "street" and prev_tok.folded == "pho"
+                    and (tok2.folded in ("khu", "dan") or is_city_word(tok2.folded))):
                 return None
             if field == "ward":
                 pair_nfc = (tok2.nfc, prev_tok.nfc)
@@ -305,7 +312,7 @@ def find_preceding_marker(
                 if pair_nfc == ("thành", "phố"):
                     return (tok2.start, True)
                 pair_folded = (tok2.folded, prev_tok.folded)
-                if pair_folded == ("thanh", "pho"):
+                if pair_folded[1] == "pho" and is_city_word(pair_folded[0]):
                     return (tok2.start, False)
 
     # Check 1-token administrative markers
@@ -473,7 +480,7 @@ def retrieve_candidates(
                     if (i > 0 and tokens[i - 1].folded == "khu"
                             and not any(c in address[tokens[i - 1].end:body_start_char] for c in ",;\n")):
                         suppress_bare_initial = True
-                    elif (i + 1 < num_tokens and tokens[i + 1].folded.isdigit()
+                    elif (window_folded[0] == "dt" and i + 1 < num_tokens and tokens[i + 1].folded.isdigit()
                           and len(tokens[i + 1].folded) >= 7
                           and not any(c in address[body_end_char:tokens[i + 1].start] for c in ",;\n")):
                         suppress_bare_initial = True
@@ -698,10 +705,8 @@ def retrieve_candidates(
         first = token.folded[:1]
         if not first or not first.isalpha() or token.folded in MARKER_FIELD_BY_ENDING:
             continue
-        if (len(token.text) == 1 and token.text.isupper() and follows_house_number(tokens, i, address)
-                and i + 1 < num_tokens and tokens[i+1].text[0].isalpha()
-                and address[token.end:tokens[i+1].start].isspace()):
-            continue  # A detached house suffix cannot seed a competing abbreviation.
+        after_house = (len(token.text) == 1 and token.text.isupper()
+                       and follows_house_number(tokens, i, address))
         for length in catalog.abbreviation_lengths(first):
             if i + length > num_tokens:
                 continue
@@ -713,6 +718,10 @@ def retrieve_candidates(
                     and tokens[i + length].folded not in MARKER_KINDS
                     and address[window[-1].end:tokens[i + length].start].isspace()):
                 continue  # Likely an unfinished or split name word.
+            if (after_house and i + length < num_tokens
+                    and tokens[i + length].folded not in MARKER_FIELD_BY_ENDING
+                    and not any(c in address[window[-1].end:tokens[i + length].start] for c in ",;\n")):
+                continue  # "74/59 B Đặng Thai Mai": B is a house suffix. "316 Q Trung,": Q is a name.
             observed = tuple(t.folded for t in window)
             if not all(word.isalpha() for word in observed):
                 continue

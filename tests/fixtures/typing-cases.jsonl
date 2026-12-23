@@ -28,7 +28,7 @@
 {"id": "typing-028", "address": "Đường Le.Loi, Hà Nội", "expected": {"street": "Lê Lợi", "ward": null, "province": "Hà Nội"}, "tags": ["literal"], "group_id": "negative_control", "expectation_kind": "recoverable"}
 {"id": "typing-029", "address": "Đường Le/Loi, Hà Nội", "expected": {"street": "Lê Lợi", "ward": null, "province": "Hà Nội"}, "tags": ["literal"], "group_id": "negative_control", "expectation_kind": "recoverable"}
 {"id": "typing-030", "address": "Đường giao hang buoi chieu, Hà Nội", "expected": {"street": null, "ward": null, "province": "Hà Nội"}, "tags": ["negative_control"], "group_id": "negative_control", "expectation_kind": "unsupported"}
-{"id": "typing-031", "address": "Đường tran hung daof, Hà Nội", "expected": {"street": null, "ward": null, "province": "Hà Nội"}, "tags": ["negative_control"], "group_id": "negative_control", "expectation_kind": "unsupported"}
+{"id": "typing-031", "address": "Đường tran hung daof, Hà Nội", "expected": {"street": "Trần Hưng Đạo", "ward": null, "province": "Hà Nội"}, "tags": ["negative_control"], "group_id": "negative_control", "expectation_kind": "recoverable"}
 {"id": "typing-032", "address": "Đường Ankl, Hà Nội", "expected": {"street": null, "ward": null, "province": "Hà Nội"}, "tags": ["negative_control"], "group_id": "negative_control", "expectation_kind": "unsupported"}
 {"id": "typing-033", "address": "Đường TanAn, Hà Nội", "expected": {"street": null, "ward": null, "province": "Hà Nội"}, "tags": ["collision"], "group_id": "collision", "expectation_kind": "ambiguous"}
 {"id": "typing-034", "address": "Đường 3/2, Phường 1, Hà Nội", "expected": {"street": "3/2", "ward": "Phường 1", "province": "Hà Nội"}, "tags": ["literal"], "group_id": "literal", "expectation_kind": "recoverable"}

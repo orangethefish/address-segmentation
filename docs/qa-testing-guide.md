@@ -94,12 +94,12 @@ flowchart LR
 | `INIT06_whitespace_padded_label` | P2 | **SUSPECT** | `catalog.py:189` | Nhãn từ điển có khoảng trắng thừa `' Hà Nội '` → cảnh báo nhãn trả về giữ nguyên khoảng trắng gốc của từ điển. |
 | `PROC01_none_input` | P2 | **SUSPECT** | `matcher.py:301` | Gọi `process(None)` → raise `TypeError` theo đúng hợp đồng đầu vào `str`. |
 | `PROC02_int_input` | P2 | **SUSPECT** | `matcher.py:301` | Gọi `process(12345)` → raise `TypeError` theo đúng hợp đồng đầu vào `str`. |
-| `PROC03_empty_string` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process("")` → trả về `{"street": "", "ward": "", "province": ""}`, không crash. |
-| `PROC04_punct_only` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process(",,, ;;; ---")` → chỉ có dấu phân cách, trả về 3 trường rỗng `""`. |
+| `PROC03_empty_string` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process("")` → trả về ba trường `None`, không crash. |
+| `PROC04_punct_only` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process(",,, ;;; ---")` → chỉ có dấu phân cách, trả về 3 trường `None`. |
 | `PROC05_emoji_only` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process("🏠🚗📍")` → chuỗi emoji không có token chữ/số, trả rỗng an toàn. |
 | `PROC06_lone_surrogate` | P1 | **PASS** | `build_submission.py:36-48` | Địa chỉ chứa ký tự surrogate lỗi `"\ud800"` → bộ tokenize/Unicode chạy bình thường không crash. |
 | `PROC07_return_dict_mutation` | P0 | **PASS** | `matcher.py:309` | Sửa dict kết quả lần 1 rồi gọi lần 2 → luôn trả về dict mới hoàn toàn, không dùng chung tham chiếu. |
-| `PROC08_empty_vs_none_contract` | P1 | **SUSPECT** | `build_submission.py:48` | Ghi nhận `Solution.process()` quy đổi `None → ""` theo template notebook chấm bài. |
+| `PROC08_missing_is_none_contract` | P0 | **PASS** | `build_submission.py` | Trường không có phải là `None`, vì đáp án private ghi `null`. |
 | `NB01_structure_and_grader_cells` | P0 | **PASS** | `Group_01/Group_01.ipynb` | Kiểm tra notebook đúng 7 code cells, đã xóa output/`execution_count`, giữ nguyên 2 cell chấm điểm của thầy, không chứa `drive.mount`, mọi hàm nằm gọn trong `class Solution`. |
 | `NB02_isolated_py_ipynb_parity` | P0 | **PASS** | `Group_01.py` & `.ipynb` | Chạy cô lập bằng `python3 -I -S` từ `/tmp` (cấm import `address_segmentation`), xác nhận `.py` và `.ipynb` cho kết quả giống hệt nhau. |
 | `ENV01_python312_test_prepared_error` | P2 | **SUSPECT** | `prepared.py:45` | Ghi nhận khác biệt môi trường Python 3.12.3 với legacy `marshal(..., allow_code=False)` trong `tests/test_prepared.py`. |
@@ -114,8 +114,8 @@ flowchart LR
 |---|---|---|---|---|---|
 | `MF01_unlisted_ward_tan_dinh` | `public` | `12 inh Công Tráng, Phường Tân Định, Thành phố Hồ Chí Minh` | `Đinh Công Tráng \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển `Tân Định` không còn bị Stage D bịa thành `Tân Ninh` nhờ bộ lọc dấu NFC. |
 | `MF02_unlisted_ward_ben_thanh` | `public` | `12 Lê Duẩn, Phường Bến Thành, Thành phố Hồ Chí Minh` | `Lê Duẩn \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển `Bến Thành` không còn bị Stage D bịa thành `Tiến Thành`. |
-| `MF03_unlisted_ward_da_kao` | `public` | `12 Lê Duẩn, Phường Đa Kao, Thành phố Hồ Chí Minh` | `Lê Duẩn \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển ngắn `Đa Kao` trả về `""`. |
-| `MF04_unlisted_ward_hang_dao` | `public` | `12 Lê Duẩn, Phường Hàng Đào, Thành phố Hà Nội` | `Lê Duẩn \|  \| Hà Nội` | **PASS** | Phường cũ ngoài từ điển `Hàng Đào` trả về `""`. |
+| `MF03_unlisted_ward_da_kao` | `public` | `12 Lê Duẩn, Phường Đa Kao, Thành phố Hồ Chí Minh` | `Lê Duẩn \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển ngắn `Đa Kao` trả về `None`. |
+| `MF04_unlisted_ward_hang_dao` | `public` | `12 Lê Duẩn, Phường Hàng Đào, Thành phố Hà Nội` | `Lê Duẩn \|  \| Hà Nội` | **PASS** | Phường cũ ngoài từ điển `Hàng Đào` trả về `None`. |
 | `MF05_unlisted_ward_roman_IV` | `roman_an` | `123 Nguyễn Trãi, Phường IV, Thành phố Hồ Chí Minh` | `Nguyễn Trãi \|  \| Thành phố Hồ Chí Minh` | **PASS** | Số La Mã `Phường IV` không bị edit-distance 2 ép về `Phường An`. |
 | `MF06_unlisted_ward_roman_IX` | `roman_an` | `123 Nguyễn Trãi, Phường IX, Thành phố Hồ Chí Minh` | `Nguyễn Trãi \|  \| Thành phố Hồ Chí Minh` | **PASS** | Số La Mã `Phường IX` không bị ép về `Phường An`. |
 | `MF07_unlisted_ward_ha_giang` | `public` | `123 Đường Lê Lai, Phường Hà Giang, Tỉnh Tuyên Quang` | `Lê Lai \|  \| Tuyên Quang` | **PASS** | `Phường Hà Giang` ngoài từ điển không bị viết tắt `ha` ghép ảo thành `Hương An`. |
@@ -181,7 +181,7 @@ flowchart LR
 | `MK10_embedded_marker_pho_hien` | `public` | `12 Lê Duẩn, Phường Phố Hiếns, Tỉnh Hưng Yên` | `Lê Duẩn \| Phố Hiến \| Hưng Yên` | **PASS** | Tên phường bắt đầu bằng `Phố` (`Phố Hiến`) + typo. |
 | `MK11_embedded_abbreviated_duong` | `public` | `Ngõ Số 177 Đ. Quang Trung, Phường Quang Trung, Tỉnh Thanh Hóa` | `Ngõ Số 177 Đường Quang Trung \| Quang Trung \| Thanh Hóa` | **PASS** | Tên đường có chữ `Đ.` viết tắt nằm giữa (`Ngõ Số 177 Đ. Quang Trung`). |
 | `MK12_embedded_xa_dan_typo` | `xadan` | `123 Xã Đànn, Phường Bến Thành, Hà Nội` | `Xã Đàn \| Phường Bến Thành \| Hà Nội` | **PASS** | `extract_spans` giữ thêm outer literal span cho `"xa"` sau số nhà `123` → khôi phục đúng `Xã Đàn`. |
-| `MK13_joined_marker_abbrev_first_word` | `public` | `76 Pham V Chanh, PC L, TPD N` | `Phạm Viết Chánh \|  \| ` | **PASS** | Viết tắt nhiều nghiệm abstain thành `""`, giữ nguyên đường duy nhất `Phạm Viết Chánh`. |
+| `MK13_joined_marker_abbrev_first_word` | `public` | `76 Pham V Chanh, PC L, TPD N` | `Phạm Viết Chánh \|  \| ` | **PASS** | Viết tắt nhiều nghiệm abstain thành `None`, giữ nguyên đường duy nhất `Phạm Viết Chánh`. |
 
 ### 4.5. `Cat5_Delimiters_And_Unicode` (`11/12 PASS` — Dấu phân cách `/ - | .`, thiếu dấu phẩy & Unicode)
 
@@ -265,7 +265,7 @@ flowchart LR
 | Kịch bản (`scenario`) | Cách sinh dữ liệu biến đổi từ `public.json` | Kết quả (`b5d593a`) | Ý nghĩa kiểm thử & Ghi chú đo đạc |
 |---|---|---|---|
 | `clean_public` | Giữ nguyên 200 địa chỉ chuẩn trong `public.json`. | **600/600** (10.00) | Đường cơ sở chuẩn (baseline). |
-| `missing_street_removed` | Chỉ giữ `Phường <ward>, Tỉnh <province>`. | **600/600** (10.00) | Khi khuyết hoàn toàn đường thì `street` phải là `""`. |
+| `missing_street_removed` | Chỉ giữ `Phường <ward>, Tỉnh <province>`. | **600/600** (10.00) | Khi khuyết hoàn toàn đường thì `street` phải là `None`. |
 | `missing_ward_removed` | Xóa thành phần chứa `ward` khỏi chuỗi gốc. | **596/600** (9.93) | `Hẻm 50 Quang Trung` & `Kiệt 19 Điện Biên Phủ` đã PASS; đã sửa `drop_component` chỉ xóa đúng thành phần phường (không xóa nhầm tỉnh `Lào Cai`). |
 | `missing_ward_unlisted_replaced` | Thay phường thật bằng 5 phường ngoài từ điển (`Tân Định`, `Bến Thành`, `Đa Kao`, `Hàng Đào`, `Tràng Tiền`). | **596/600** (9.93) | **Ảo giác giảm từ `80 → 0`** nhờ bộ lọc dấu NFC Stage D. |
 | `missing_province_removed` | Chỉ giữ `Đường <street>, Phường <ward>`. | **600/600** (10.00) | Khi khuyết tỉnh không được bịa nhãn tỉnh. |

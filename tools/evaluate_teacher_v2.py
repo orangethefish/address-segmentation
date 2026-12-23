@@ -72,7 +72,7 @@ def score_teacher_v2(cases, predictions, exceptions):
         error = exceptions.get(case.id)
         actual = None if error else predictions[case.id]
         wrong = list(EVALUATION_FIELDS) if error else [
-            field for field in EVALUATION_FIELDS if actual[field] != case.expected[field]
+            field for field in EVALUATION_FIELDS if (actual[field] or None) != (case.expected[field] or None)
         ]
         for field in counts:
             counts[field] += field not in wrong
@@ -113,7 +113,7 @@ def compare_teacher_v2(cases, metadata, metrics, baseline):
 
 def validate_result(result):
     if (not isinstance(result, dict) or result.keys() != set(EVALUATION_FIELDS)
-            or any(not isinstance(value, str) for value in result.values())):
+            or any(value is not None and not isinstance(value, str) for value in result.values())):
         raise ValueError(f"Invalid result: {result!r}")
 
 

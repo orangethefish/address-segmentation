@@ -81,7 +81,7 @@ flowchart TD
     FP -- Không --> ES["Bước 6a: extract_spans (approximate.py#L604)"]
     ES --> RF["Bước 6b: recover_fuzzy_candidates (dành 7/8 max_candidates_per_span)"]
     RF --> RT["Bước 6c: recover_typing (dùng ngân sách còn lại)"]
-    RT --> CT["Lọc contradicts_tone (typing.py#L347) & chính sách cạn ngân sách (abstain)"]
+    RT --> CT["Chính sách cạn ngân sách (abstain)"]
     CT --> SE
     SE --> OUT["Trả về dict tươi: street, ward, province"]
 ```
@@ -171,7 +171,7 @@ flowchart TD
     MIX --> CMP
     J_REC --> CMP
     CMP --> SC2["Cấp điểm 60.0 (có marker) / 45.0 (trần) + 2.0 nếu _exact_typing_match, cost = 1"]
-    SC2 --> CT["Hậu lọc contradicts_tone (typing.py#L347): chặn fuzzy xóa dấu Telex/VNI (trừ NON_VIETNAMESE_ENDING + 's')"]
+    SC2 --> CT["Ứng viên fuzzy và typing cạnh tranh theo điểm"]
     CT --> POL["Chính sách cạn ngân sách: hủy trường thuộc exhausted_fields và suspicious_to_abstain"]
 ```
 
@@ -228,7 +228,6 @@ sequenceDiagram
     C-->>D: _is_full_exact_fast_path = False (vì còn "74/59 B Lê Laj" chưa phủ)
     D->>D: extract_spans: name_start bỏ "74/59 B", trích 1 span "lê laj" [8,14]
     D->>D: Stage D1 (1 posting/7, 1 OSA): "lê laj" -> "lê lai" (dist=1), score=40.0
-    D->>D: contradicts_tone=False (vì fold("la") != fold("lai"))
     D-->>E: 3 ứng viên verified: Lê Lai (40.0), Hồng Hà (120.0), Hà Nội (120.0)
     E-->>U: best_score=280.0 -> street="Lê Lai", ward="Hồng Hà", province="Hà Nội"
 ```

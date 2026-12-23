@@ -71,6 +71,7 @@ class MatcherConfig:
     max_verifications: int = 2048
     max_postings: int = 12000
     max_edits: int = 2
+    enable_guess: bool = False
 
     def __post_init__(self) -> None:
         # Validate top_k

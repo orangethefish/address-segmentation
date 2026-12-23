@@ -43,7 +43,7 @@ class CornerCase:
     kind: str      # BUG, SUSPECT, AMBIGUOUS
     dict_key: str
     address: str
-    expected: dict[str, str]
+    expected: dict[str, str | None]
     note: str
     root_cause: str
 
@@ -169,7 +169,7 @@ def build_corner_cases() -> list[CornerCase]:
             street: str, ward: str, prov: str, note: str, cause: str) -> None:
         cases.append(CornerCase(
             case_id=cid, category=cat, severity=sev, kind=kind, dict_key=dkey,
-            address=addr, expected={"street": street, "ward": ward, "province": prov},
+            address=addr, expected={"street": street or None, "ward": ward or None, "province": prov or None},
             note=note, root_cause=cause,
         ))
 
@@ -728,7 +728,7 @@ def run_contract_checks(
     ]:
         try:
             out = sol.process(s_input)
-            ok_keys = set(out.keys()) == {"province", "ward", "street"} and all(isinstance(v, str) for v in out.values())
+            ok_keys = set(out.keys()) == {"province", "ward", "street"} and all(v is None or isinstance(v, str) for v in out.values())
             rec(cid, "P1", "PASS" if ok_keys else "BUG", f"process({s_input!r}) -> {out}", "tools/build_submission.py:28-30")
         except Exception as exc:
             rec(cid, "P0", "CRASH", f"process({s_input!r}) crashed: {type(exc).__name__}: {exc}", "matcher.py")
@@ -743,10 +743,11 @@ def run_contract_checks(
     else:
         rec("PROC07_return_dict_mutation", "P0", "PASS", "Fresh dict returned on every call", "matcher.py:274")
 
-    # Empty string vs None policy risk
-    rec("PROC08_empty_vs_none_contract", "P1", "SUSPECT",
-        "Solution.process() converts None -> '' (build_submission.py:30). If private grader expects None/null for missing fields, every missing field scores 0.",
-        "tools/build_submission.py:30")
+    # The private answers store null for a missing field, and None != ""
+    missing = sol.process("")
+    rec("PROC08_missing_is_none_contract", "P0",
+        "PASS" if missing == dict.fromkeys(("street", "ward", "province")) else "BUG",
+        f"Missing fields must be None: {missing}", "tools/build_submission.py")
 
     # 3. Notebook & standalone .py structure + isolated parity
     nb_path = solution_path if solution_path.suffix == ".ipynb" else GROUP_NB
@@ -923,16 +924,16 @@ def run_public_perturbations(
          lambda r: dict(r["result"])),
         ("missing_street_removed",
          lambda idx, r: f"Phường {r['result']['ward']}, Tỉnh {r['result']['province']}",
-         lambda r: {"street": "", "ward": r["result"]["ward"], "province": r["result"]["province"]}),
+         lambda r: {"street": None, "ward": r["result"]["ward"], "province": r["result"]["province"]}),
         ("missing_ward_removed",
          lambda idx, r: drop_component(r["address"], r["result"]["ward"]),
-         lambda r: {"street": r["result"]["street"], "ward": "", "province": r["result"]["province"]}),
+         lambda r: {"street": r["result"]["street"], "ward": None, "province": r["result"]["province"]}),
         ("missing_ward_unlisted_replaced",
          lambda idx, r: replace_ward_with_unlisted(r["address"], idx),
-         lambda r: {"street": r["result"]["street"], "ward": "", "province": r["result"]["province"]}),
+         lambda r: {"street": r["result"]["street"], "ward": None, "province": r["result"]["province"]}),
         ("missing_province_removed",
          lambda idx, r: f"Đường {r['result']['street']}, Phường {r['result']['ward']}",
-         lambda r: {"street": r["result"]["street"], "ward": r["result"]["ward"], "province": ""}),
+         lambda r: {"street": r["result"]["street"], "ward": r["result"]["ward"], "province": None}),
         ("alley_12A_plus_street_typo",
          lambda idx, r: add_alley_and_street_typo(r["address"], r),
          lambda r: dict(r["result"])),
@@ -989,9 +990,9 @@ def run_public_perturbations(
                     correct_fields += 1
                 else:
                     row_ok = False
-                    if exp[f] == "" and got[f] != "":
+                    if exp[f] is None and got[f] is not None:
                         false_non_empty += 1
-                    elif exp[f] != "" and got[f] == "":
+                    elif exp[f] is not None and got[f] is None:
                         missed += 1
                     else:
                         wrong_label += 1

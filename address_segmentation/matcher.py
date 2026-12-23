@@ -34,11 +34,19 @@ from address_segmentation.approximate import (
     infer_components,
 )
 from address_segmentation.catalog import Catalog
+from address_segmentation.guess import guess_missing, guess_names
 from address_segmentation.model import Candidate, MatcherConfig
 from address_segmentation.normalize import Token, address_view, bound_repetitions
 from address_segmentation.retrieve import MAX_RECOVERY_TOKENS, retrieve_candidates
 from address_segmentation.select import select_candidates, spans_overlap
-from address_segmentation.typing import TypingIndex, recover_typing, contradicts_tone, typed_markers
+from address_segmentation.typing import TypingIndex, recover_typing, typed_markers
+
+
+def split_glued(text):
+    """Start a new word at a capital after a small letter or a digit: "Thái 3P.Bồ ĐềTP.Huế"."""
+    return "".join(
+        " " + b if b.isupper() and (a.islower() or a.isdigit() and (c.islower() or b in "PTX" and c in ". ")) else b
+        for a, b, c in zip(" " + text, text, text[1:] + " "))
 
 
 class AddressMatcher:
@@ -60,6 +68,7 @@ class AddressMatcher:
         # Prepare per-entry full and body folded forms once per matcher
         self._approx_index = ApproximateIndex(self._catalog) if self._config.enable_fuzzy else None
         self._typing_index = TypingIndex(self._catalog) if (self._config.enable_typing or self._config.enable_compact) else None
+        self._guess_names = guess_names(self._catalog) if self._config.enable_guess else None
 
     @property
     def catalog(self) -> Catalog:
@@ -86,7 +95,7 @@ class AddressMatcher:
         ]
         if not eligible:
             return False
-        result, _, _ = select_candidates(eligible, self._config, tokens=tokens)
+        result, _, _ = select_candidates(eligible, self._config)
         by_field: dict[str, list[Candidate]] = {"street": [], "ward": [], "province": []}
         for c in eligible:
             by_field[c.field].append(c)
@@ -115,7 +124,7 @@ class AddressMatcher:
         return True
 
     def _execute_pipeline(
-        self, address: str
+        self, address: str, retry: bool = True
     ) -> tuple[dict[str, str | None], list[Candidate], list[Candidate], list[Candidate], dict[str, Any], dict[str, Any]]:
         """Internal unified execution pipeline for identify and identify_with_trace."""
         if len(address) >= 512:
@@ -185,8 +194,10 @@ class AddressMatcher:
                 "exhausted": False,
             }
             result, retained, selection_trace = select_candidates(
-                all_verified, self._config, fully_covered=fully_covered, tokens=tokens
+                all_verified, self._config, fully_covered=fully_covered
             )
+            if self._guess_names and retry and None in result.values():
+                guess_missing(address, tokens, result, retained, self._guess_names)
             if over_limit:
                 budget_trace["exhausted"] = True
                 budget_trace["exhaustion_flags"] = {"input_tokens": True}
@@ -256,9 +267,6 @@ class AddressMatcher:
                                         ("candidates_per_span", remaining_candidates)):
                     if remaining == 0:
                         budget_trace["exhaustion_flags"][name] = True
-        if self._config.enable_typing:
-            fuzzy_verified = [c for c in fuzzy_verified
-                              if c.path != "fuzzy" or not contradicts_tone(c, tokens)]
         all_retrieved = exact_retrieved + fuzzy_retrieved
 
         # Filter verified candidates under budget exhaustion policy:
@@ -281,8 +289,23 @@ class AddressMatcher:
 
         # 4. Joint selection
         result, retained, selection_trace = select_candidates(
-            all_verified, self._config, tokens=tokens
+            all_verified, self._config
         )
+
+        if self._guess_names and retry and None in result.values():
+            # "Trần Hưng ĐạoP.Bồ Đề" and "Nguyễn, Văn Cừ": split glued words, ignore commas, look once more.
+            plain = " ".join(split_glued(address).replace(",", " ").split())
+            if plain != address:
+                again = self._execute_pipeline(plain, retry=False)
+                # Both texts hold the same characters apart from spaces and commas: count those to map a place back.
+                solid = [i for i, ch in enumerate(address) if not ch.isspace() and ch != ","]
+                for c in again[3]:
+                    if (c.path in ("exact", "folded") and again[0][c.field] == c.label
+                            and result[c.field] is None):
+                        left, right = (len("".join(plain[:pos].split())) for pos in (c.start, c.end))
+                        result[c.field] = c.label
+                        retained = [*retained, replace(c, start=solid[left], end=solid[right-1] + 1)]
+            guess_missing(address, tokens, result, retained, self._guess_names)
 
         # Record budget exhaustion in selection rejection reasons if field is null
         for f in exhausted_fields:

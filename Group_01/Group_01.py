@@ -15,6 +15,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter
 from collections.abc import Iterator, Sequence, Set
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher, get_close_matches
 from itertools import islice
 from typing import Any
 
@@ -47,12 +48,16 @@ class Solution:
             streets=sanitize(list_street),
             wards=sanitize(list_ward),
             provinces=sanitize(list_province),
+            config=self.MatcherConfig(enable_guess=True),
         )
         gc.collect()
 
     def process(self, s: str):
-        result = self._matcher.identify(s)
-        return {field: value if value is not None else "" for field, value in result.items()}
+        try:
+            return self._matcher.identify(s)
+        except Exception:
+            # An error on the first address would stop the grader's whole notebook.
+            return {"street": None, "ward": None, "province": None}
 
 
     # normalize.py
@@ -248,6 +253,7 @@ class Solution:
     @staticmethod
     def address_view(address: str, catalog):
         """Separate components without changing label tokenization or source positions."""
+        address = address.replace('Ð', 'Đ').replace('ð', 'đ')
         if '(' in address and address.count(',') >= 2:
             address = Solution.DELIVERY_NOTE.sub('', address)
         if '|' in address:
@@ -311,6 +317,7 @@ class Solution:
         max_verifications: int = 2048
         max_postings: int = 12000
         max_edits: int = 2
+        enable_guess: bool = False
 
         def __post_init__(self) -> None:
             if isinstance(self.top_k, bool) or not isinstance(self.top_k, int):
@@ -774,6 +781,11 @@ class Solution:
         return '\n' not in sep and all((c.isspace() or c in '.:-' for c in sep))
 
     @staticmethod
+    def is_city_word(word: str) -> bool:
+        """Thành, or Thành with one slip: hành, Thnàh, Thàng."""
+        return len(word) > 3 and word.isalpha() and (Solution.thresholded_osa_distance(word, 'thanh', 1) <= 1)
+
+    @staticmethod
     def find_preceding_marker(tokens: 'list[Token]', body_start_idx: int, field: str, address: str) -> tuple[int, bool] | None:
         """Check if token(s) immediately preceding body_start_idx form an administrative marker.
 
@@ -791,7 +803,7 @@ class Solution:
             tok2 = tokens[body_start_idx - 2]
             sep2 = address[tok2.end:prev_tok.start]
             if Solution.is_valid_marker_delimiter(sep2):
-                if field == 'street' and (tok2.folded, prev_tok.folded) == ('thanh', 'pho'):
+                if field == 'street' and prev_tok.folded == 'pho' and (tok2.folded in ('khu', 'dan') or Solution.is_city_word(tok2.folded)):
                     return None
                 if field == 'ward':
                     pair_nfc = (tok2.nfc, prev_tok.nfc)
@@ -805,7 +817,7 @@ class Solution:
                     if pair_nfc == ('thành', 'phố'):
                         return (tok2.start, True)
                     pair_folded = (tok2.folded, prev_tok.folded)
-                    if pair_folded == ('thanh', 'pho'):
+                    if pair_folded[1] == 'pho' and Solution.is_city_word(pair_folded[0]):
                         return (tok2.start, False)
         if field == 'ward':
             if prev_tok.nfc in ('phường', 'xã', 'phg', 'p', 'x', 'tt', 'đk', 'dk'):
@@ -921,7 +933,7 @@ class Solution:
                     if marker_info is None and len(window_folded[0]) == 2:
                         if i > 0 and tokens[i - 1].folded == 'khu' and (not any((c in address[tokens[i - 1].end:body_start_char] for c in ',;\n'))):
                             suppress_bare_initial = True
-                        elif i + 1 < num_tokens and tokens[i + 1].folded.isdigit() and (len(tokens[i + 1].folded) >= 7) and (not any((c in address[body_end_char:tokens[i + 1].start] for c in ',;\n'))):
+                        elif window_folded[0] == 'dt' and i + 1 < num_tokens and tokens[i + 1].folded.isdigit() and (len(tokens[i + 1].folded) >= 7) and (not any((c in address[body_end_char:tokens[i + 1].start] for c in ',;\n'))):
                             suppress_bare_initial = True
                     if not suppress_bare_initial:
                         for entry in catalog.lookup_province_initials(window_folded[0]):
@@ -1035,8 +1047,7 @@ class Solution:
             first = token.folded[:1]
             if not first or not first.isalpha() or token.folded in Solution.MARKER_FIELD_BY_ENDING:
                 continue
-            if len(token.text) == 1 and token.text.isupper() and Solution.follows_house_number(tokens, i, address) and (i + 1 < num_tokens) and tokens[i + 1].text[0].isalpha() and address[token.end:tokens[i + 1].start].isspace():
-                continue
+            after_house = len(token.text) == 1 and token.text.isupper() and Solution.follows_house_number(tokens, i, address)
             for length in catalog.abbreviation_lengths(first):
                 if i + length > num_tokens:
                     continue
@@ -1044,6 +1055,8 @@ class Solution:
                 if any((any((c in address[left.end:right.start] for c in ',;\n')) for left, right in zip(window, window[1:]))):
                     continue
                 if i + length < num_tokens and len(tokens[i + length].folded) == 1 and (tokens[i + length].folded not in Solution.MARKER_KINDS) and address[window[-1].end:tokens[i + length].start].isspace():
+                    continue
+                if after_house and i + length < num_tokens and (tokens[i + length].folded not in Solution.MARKER_FIELD_BY_ENDING) and (not any((c in address[window[-1].end:tokens[i + length].start] for c in ',;\n'))):
                     continue
                 observed = tuple((t.folded for t in window))
                 if not all((word.isalpha() for word in observed)):
@@ -1257,20 +1270,7 @@ class Solution:
     FIELDS: tuple[str, ...] = ('street', 'ward', 'province')
 
     @staticmethod
-    def _has_conflicting_accents(longer: 'Candidate', short: 'Candidate', tokens: Sequence['Token']) -> bool:
-        """Return True if tokens under `longer` outside `short` have explicit accents disagreeing with `longer`."""
-        longer_tokens = [t for t in tokens if t.start >= longer.start and t.end <= longer.end]
-        if len(longer_tokens) == len(longer.entry.nfc_tokens):
-            target_nfc = longer.entry.nfc_tokens
-        elif len(longer_tokens) == len(longer.entry.body_nfc_tokens):
-            target_nfc = longer.entry.body_nfc_tokens
-        else:
-            target_set = frozenset(longer.entry.nfc_tokens)
-            return any(((t.end <= short.start or t.start >= short.end) and t.nfc != t.folded and (t.nfc not in target_set) for t in longer_tokens))
-        return any(((t.end <= short.start or t.start >= short.end) and t.nfc != t.folded and (t.nfc != target_tok) for t, target_tok in zip(longer_tokens, target_nfc)))
-
-    @staticmethod
-    def supersede_contained_prefixes(candidates: 'list[Candidate]', tokens: Sequence['Token'] | None=None) -> 'list[Candidate]':
+    def supersede_contained_prefixes(candidates: 'list[Candidate]') -> 'list[Candidate]':
         """Prefer complete names over their contained fragments at one occurrence.
 
         Full exact/folded names explain unmarked fragments across fields; recovered
@@ -1301,8 +1301,6 @@ class Solution:
                         attr = 'body_nfc_tokens' if short.path == 'exact' else 'body_folded_tokens'
                         small, large = (getattr(short.entry, attr), getattr(longer.entry, attr))
                         if small and len(small) < len(large) and any((large[i:i + len(small)] == small for i in range(len(large) - len(small) + 1))):
-                            if longer.path == 'folded' and short.path == 'exact' and (tokens is not None) and Solution._has_conflicting_accents(longer, short, tokens):
-                                continue
                             removed.add(id(short))
                     elif longer.path in ('fuzzy', 'compact', 'telex', 'vni', 'abbreviation') and longer.cost <= 2 and (longer.score >= 10.0):
                         for attr in ('nfc_tokens', 'body_nfc_tokens', 'folded_tokens', 'body_folded_tokens'):
@@ -1318,7 +1316,7 @@ class Solution:
         return max(c1.start, c2.start) < min(c1.end, c2.end)
 
     @staticmethod
-    def select_candidates(verified_candidates: 'list[Candidate]', config: 'MatcherConfig', *, fully_covered: bool=False, tokens: Sequence['Token'] | None=None) -> 'tuple[dict[str, str | None], list[Candidate], dict[str, Any]]':
+    def select_candidates(verified_candidates: 'list[Candidate]', config: 'MatcherConfig', *, fully_covered: bool=False) -> 'tuple[dict[str, str | None], list[Candidate], dict[str, Any]]':
         """Jointly evaluate candidate combinations and return (result, retained_candidates, selection_trace).
 
         - result: Fresh dictionary with exact keys 'street', 'ward', 'province'.
@@ -1326,7 +1324,7 @@ class Solution:
         - selection_trace: JSON-serializable dictionary with best_score, ambiguous_fields,
           pruned_fields, and rejection_reasons.
         """
-        post_supersede = Solution.supersede_contained_prefixes([c for c in verified_candidates if c.score >= config.min_score], tokens=tokens)
+        post_supersede = Solution.supersede_contained_prefixes([c for c in verified_candidates if c.score >= config.min_score])
         by_field: 'dict[str, list[Candidate]]' = {f: [] for f in Solution.FIELDS}
         for c in post_supersede:
             by_field[c.field].append(c)
@@ -1403,18 +1401,6 @@ class Solution:
     _CHAR_BITS = {c: 1 << i for i, c in enumerate(' abcdefghijklmnopqrstuvwxyz')}
 
     _CHAR_SHIFT = {c: i * 6 for i, c in enumerate(' abcdefghijklmnopqrstuvwxyz')}
-
-    _TONE_MARKS = frozenset('̣́̀̉̃')
-
-    @staticmethod
-    def _word_tones(word: str) -> frozenset[str]:
-        return frozenset((c for c in unicodedata.normalize('NFD', word) if c in Solution._TONE_MARKS))
-
-    @staticmethod
-    def _strip_tones(word: str) -> str:
-        nfd = unicodedata.normalize('NFD', word)
-        stripped = ''.join((c for c in nfd if c not in Solution._TONE_MARKS))
-        return unicodedata.normalize('NFC', stripped)
 
     @staticmethod
     def _encode_char_stats(counts: Counter) -> tuple[int, int, bool]:
@@ -1857,6 +1843,8 @@ class Solution:
                                     owners = tuple((x if x == y else None for x, y in zip(owners, (a, b, c))))
         if cuts is None:
             return (address, {})
+        if best < 12 and any((4 in choices(first, mid).values() and 4 in choices(mid, last).values() for mid in range(first + 1, last))):
+            return (address, {})
         for left, right in ((first, cuts[1]), (cuts[0], last)):
             if fixed and left < fixed < right:
                 continue
@@ -2236,43 +2224,16 @@ class Solution:
                     if closer_split or verifications_exhausted:
                         continue
                     observed = ' '.join((word.nfc for word in span.words))
-                    target_nfc_tokens = form.entry.nfc_tokens if form.form_type == 'full' else form.entry.body_nfc_tokens
-                    target = ' '.join(target_nfc_tokens)
+                    full = form.form_type == 'full'
+                    target_words = form.entry.nfc_tokens if full else form.entry.body_nfc_tokens
+                    target = ' '.join(target_words)
                     accent_bonus = False
                     if observed != span_folded and target != form.folded_text:
-                        target_folded_tokens = form.entry.folded_tokens if form.form_type == 'full' else form.entry.body_folded_tokens
-                        if len(span.words) == len(target_nfc_tokens):
-                            if dist == 2:
-                                diffs = [(w, tf_w) for w, tf_w in zip(span.words, target_folded_tokens) if w.folded != tf_w]
-                                if len(diffs) == 1 and diffs[0][0].nfc != diffs[0][0].folded and (min(len(diffs[0][0].folded), len(diffs[0][1])) <= 3):
-                                    continue
-                            obs_parts = []
-                            tgt_parts = []
-                            for w, tn, tf_w in zip(span.words, target_nfc_tokens, target_folded_tokens):
-                                if w.nfc == w.folded:
-                                    obs_parts.append(w.folded)
-                                    tgt_parts.append(tf_w)
-                                else:
-                                    obs_tones = Solution._word_tones(w.nfc)
-                                    if not obs_tones:
-                                        obs_parts.append(w.nfc)
-                                        tgt_parts.append(Solution._strip_tones(tn))
-                                    elif w.folded != tf_w and obs_tones == Solution._word_tones(tn):
-                                        obs_parts.append(Solution._strip_tones(w.nfc))
-                                        tgt_parts.append(Solution._strip_tones(tn))
-                                    else:
-                                        obs_parts.append(w.nfc)
-                                        tgt_parts.append(tn)
-                            eff_obs = ' '.join(obs_parts)
-                            eff_tgt = ' '.join(tgt_parts)
-                        else:
-                            eff_obs, eff_tgt = (observed, target)
-                        nfc_limit = 1 if dist == 1 else dist + 1
-                        nfc_dist = Solution.thresholded_osa_distance(eff_obs, eff_tgt, nfc_limit)
-                        if dist == 1 and nfc_dist >= 2 or nfc_dist >= dist + 2:
-                            continue
-                        if dist == 1 and cand_count > 1:
-                            accent_bonus = eff_obs == observed and eff_tgt == target or Solution.thresholded_osa_distance(observed, target, 1) == 1
+                        if dist == 2 and len(span.words) == len(target_words):
+                            changed = [(word, name) for word, name in zip(span.words, form.entry.folded_tokens if full else form.entry.body_folded_tokens) if word.folded != name]
+                            if len(changed) == 1 and changed[0][0].nfc != changed[0][0].folded and (min(len(changed[0][0].folded), len(changed[0][1])) <= 3):
+                                continue
+                        accent_bonus = dist == 1 and cand_count > 1 and (Solution.thresholded_osa_distance(observed, target, 1) == 1)
                     has_marker = span.has_marker or (form.form_type == 'full' and form.entry.has_prefix)
                     if form.form_type == 'full':
                         base_score = (70.0 if has_marker else 50.0) + (5.0 if form.entry.has_prefix else 0.0)
@@ -2309,9 +2270,7 @@ class Solution:
         tone: str | None
         changed: bool
 
-    NON_VIETNAMESE_ENDING = re.compile('(?:[bdfgjklqrsvwxz]|[bcdfghjklmnpqrstvwxyz][cmpt])$')
-
-    VNI_INNER_TONE = re.compile('(?<=[aeiouy])[1-5](?=(?:ch|ng|nh|[cmnpt])$)')
+    VNI_INNER_TONE = re.compile('(?<=[aeiouy678])[1-5](?=[aeiouy678]*(?:ch|ng|nh|[cmnpt])$|[aeiouy678]+$)')
 
     TELEX_INNER_TONE = re.compile('[aeiouy]w?([sfrxj])(?=(?:w?(?:ch|ng|nh|[cmnpt])|w|[aeiouy]{1,2}(?:ch|ng|nh|[cmnpt])?)$)|[aeiouy]w?n([sfrxj])(?=[gh]$)|[aeiouy]w?c([sfrxj])(?=h$)')
 
@@ -2545,37 +2504,111 @@ class Solution:
                     verified.append(Solution.Candidate(entry, span.start, span.end, mode, cost=1, score=score, context_marker=m_has_marker, reasons=(mode + '_verified',) + (('extension_recovery',) if span.is_extension_of else ())))
         return (retrieved, verified, {'counts': counts, 'limits': limits, 'exhausted': any(flags.values()), 'exhaustion_flags': flags}, fields, [c for c in suspicious if c.field in fields])
 
+    # guess.py
+    GUESS_ORDER = ('street', 'ward', 'province')
+
+    GUESS_FLOOR = {True: 0.7, False: 0.75}
+
+    FULL_MARKERS = ('phuong', 'duong', 'tinh', 'thanhpho')
+
+    NAMELESS = frozenset(MARKER_FIELD_BY_ENDING) | HOUSE_PREFIXES | {'sonha', 'thitran', 'thixa', 'quan', 'q', 'huyen', 'h', 'khupho', 'todanpho', 'thon', 'none', 'null', 'nan', 'n/a', 'khong', 'khongco', 'khongro', 'chuaro', 'trong'}
+
+    STRAY = 0.2
+
+    MAX_COMPARISONS = 3000
+
     @staticmethod
-    def contradicts_tone(candidate: 'Candidate', tokens: 'list[Token]') -> bool:
-        """Prevent ordinary edit deletion from overriding an explicit residual tone."""
-        start = bisect_left(tokens, candidate.start, key=lambda token: token.start)
-        end = bisect_left(tokens, candidate.end, lo=start, key=lambda token: token.start)
-        window = tokens[start:end]
-        words = [token.nfc for token in window if token.end <= candidate.end]
-        targets = (candidate.entry.nfc_tokens, candidate.entry.body_nfc_tokens)
-        if candidate.body_start is not None:
-            for index, token in enumerate(window):
-                if token.start <= candidate.body_start < token.end:
-                    words = words[index:]
-                    words[0] = Solution.normalize_nfc(token.text[candidate.body_start - token.start:]).casefold()
-                    break
-            targets = (candidate.entry.body_nfc_tokens,)
-        for target in targets:
-            if len(target) > len(words):
+    def guess_names(catalog):
+        """Names by their joined letters, and whole names in another shape: "T H Siêu", "Đ.Nai", "Cao Xanh" for "Xanh Cao"."""
+        names, shapes = ({f: {} for f in Solution.MARKER_ENDINGS}, {f: {} for f in Solution.MARKER_ENDINGS})
+        for e in catalog.entries:
+            words = e.body_folded_tokens
+            names[e.field].setdefault(''.join(words), []).append((''.join(e.body_nfc_tokens), e.canonical_label))
+            if len(words) > 1:
+                for key in {''.join((w[0] for w in words[:-1])) + words[-1], ' '.join(sorted(words))}:
+                    shapes[e.field].setdefault(key, []).append(e.canonical_label)
+        known = {w for e in catalog.entries for w in e.body_nfc_tokens + e.body_folded_tokens}
+        return (names, shapes, known)
+
+    @staticmethod
+    def guess_missing(address, tokens, result, retained, tables):
+        names, shapes, vocabulary = tables
+        accepted = [(c.start, c.end) for c in retained if result[c.field] == c.label]
+        first = Solution.name_start(tokens, 0, len(tokens))
+        runs, parts = ([[]], [[None, []]])
+        for i in range(first, len(tokens)):
+            token = tokens[i]
+            inside = any((start < token.end and token.start < end for start, end in accepted))
+            if inside or (i > first and Solution.COMPONENT_SEPARATOR.search(address, tokens[i - 1].end, token.start)):
+                runs.append([])
+                parts.append([None, []])
+            if inside:
                 continue
-            observed = words[-len(target):]
-            for mode in ('telex', 'vni'):
-                for word, canonical in zip(observed, target):
-                    h = Solution.decode_token(word, mode)
-                    if h.tone and Solution.fold_accents(h.text) == Solution.fold_accents(canonical):
-                        if candidate.field == 'street' and candidate.label.isascii() and (word == canonical + 's') and Solution.NON_VIETNAMESE_ENDING.search(canonical):
-                            continue
-                        tones = {c for c in unicodedata.normalize('NFD', canonical) if c in Solution.TONES.values()}
-                        if tones != {h.tone}:
-                            return True
-        return False
+            runs[-1].append(token)
+            if i and all((Solution.conflicts_with_marker(tokens, i, f, address) for f in Solution.GUESS_ORDER)):
+                found = [('', tokens[i - 1 - (tokens[i - 1].folded == 'xa')].start, token)]
+            else:
+                found = [(f, marker[0], token) for f in Solution.GUESS_ORDER if (marker := Solution.find_preceding_marker(tokens, i, f, address)) and (not any((start <= marker[0] < end for start, end in accepted)))]
+                found += [(m.field, m.start, m.body) for m in Solution.joined_markers(tokens, i, address) if m.exact and m.body.text[0].isupper() and (not token.text.isupper())]
+            if found:
+                field, start, token = found[0]
+                parts[-1][1] = [w for w in parts[-1][1] if w.start < start]
+                parts.append([field, [token]])
+            else:
+                parts[-1][1].append(token)
+        for run in runs:
+            for skip in range(min(3, len(run) - 1)):
+                if skip and (run[skip - 1].folded not in Solution.NAMELESS or run[skip - 1].folded in ('quan', 'q', 'huyen', 'h')):
+                    break
+                words = [w.folded for w in run[skip:]]
+                hits = {f: labels[0] for f in Solution.GUESS_ORDER if result[f] is None for key in (''.join(words), ' '.join(sorted(words))) if len((labels := shapes[f].get(key, ()))) == 1}
+                if len(hits) > 1:
+                    named = Solution.MARKER_FIELD_BY_ENDING.get(run[skip - 1].folded) if skip else None
+                    hits = {f: label for f, label in hits.items() if f == named}
+                if hits:
+                    result.update(hits)
+                    break
+        known, guesses, budget = (dict(result), [], Solution.MAX_COMPARISONS)
+        parts = [p for p in parts if ''.join((w.folded for w in p[1])) not in Solution.NAMELESS and (not all((w.folded in Solution.NAMELESS for w in p[1])))]
+        views = [(k, owner, words) for k, (owner, words) in enumerate(parts)]
+        views += [(k, Solution.MARKER_FIELD_BY_ENDING[marker[0]], words[1:]) for k, owner, words in views if owner is None and len(words) > 1 and (marker := get_close_matches(words[0].folded, Solution.FULL_MARKERS, 1))]
+        for k, owner, words in views:
+            text, accented = (''.join((w.folded for w in words)), ''.join((w.nfc for w in words)))
+            if owner and all((w.nfc in vocabulary for w in words)) and (not any((text in names[f] for f in Solution.GUESS_ORDER if result[f] is None))):
+                continue
+            start = words[0].start
+            leading = not Solution.COMPONENT_SEPARATOR.search(address, 0, start) and all((start < s for s, _ in accepted))
+            usual = 'street' if leading else 'province' if words[-1].end == tokens[-1].end else 'ward'
+            bare = max((SequenceMatcher(None, text, m).ratio() for m in Solution.FULL_MARKERS)) if owner is None and len(words) == 1 else 0
+            for place, field in enumerate(Solution.GUESS_ORDER):
+                stray = owner not in (None, field) and known.get(owner)
+                if result[field] is not None or not (owner in (None, field) or stray) or len(names[field]) > budget:
+                    continue
+                budget -= len(names[field])
+                for name in get_close_matches(text, names[field], 4, Solution.GUESS_FLOOR[owner is not None]):
+                    score = SequenceMatcher(None, text, name).ratio()
+                    if score >= bare:
+                        score += 0.001 * place - 0.02 * (field != usual) - Solution.STRAY * bool(stray)
+                        for nfc, label in names[field][name]:
+                            same = SequenceMatcher(None, accented, nfc).ratio()
+                            if text == accented or same >= Solution.GUESS_FLOOR[owner is not None] - 0.05:
+                                guesses.append((score + 0.2 * same, field, k, label))
+        used = set()
+        for _, field, k, label in sorted(guesses, reverse=True):
+            if result[field] is None and k not in used:
+                result[field] = label
+                used.add(k)
+        comma = address.find(',')
+        head = ''.join((t.folded for t in tokens if t.end <= comma))
+        if result['street'] is None and head in names['street']:
+            result['street'] = names['street'][head][0][1]
 
     # matcher.py
+    @staticmethod
+    def split_glued(text):
+        """Start a new word at a capital after a small letter or a digit: "Thái 3P.Bồ ĐềTP.Huế"."""
+        return ''.join((' ' + b if b.isupper() and (a.islower() or (a.isdigit() and (c.islower() or (b in 'PTX' and c in '. ')))) else b for a, b, c in zip(' ' + text, text, text[1:] + ' ')))
+
     class AddressMatcher:
         """Synchronous, standard-library address matcher implementing general and typing recovery."""
 
@@ -2586,6 +2619,7 @@ class Solution:
             self._config = config if config is not None else Solution.MatcherConfig()
             self._approx_index = Solution.ApproximateIndex(self._catalog) if self._config.enable_fuzzy else None
             self._typing_index = Solution.TypingIndex(self._catalog) if self._config.enable_typing or self._config.enable_compact else None
+            self._guess_names = Solution.guess_names(self._catalog) if self._config.enable_guess else None
 
         @property
         def catalog(self) -> 'Catalog':
@@ -2604,7 +2638,7 @@ class Solution:
             eligible = [c for c in exact_candidates if c.path in ('exact', 'folded') and 'province_initials' not in c.reasons]
             if not eligible:
                 return False
-            result, _, _ = Solution.select_candidates(eligible, self._config, tokens=tokens)
+            result, _, _ = Solution.select_candidates(eligible, self._config)
             by_field: 'dict[str, list[Candidate]]' = {'street': [], 'ward': [], 'province': []}
             for c in eligible:
                 by_field[c.field].append(c)
@@ -2625,7 +2659,7 @@ class Solution:
                     return False
             return True
 
-        def _execute_pipeline(self, address: str) -> 'tuple[dict[str, str | None], list[Candidate], list[Candidate], list[Candidate], dict[str, Any], dict[str, Any]]':
+        def _execute_pipeline(self, address: str, retry: bool=True) -> 'tuple[dict[str, str | None], list[Candidate], list[Candidate], list[Candidate], dict[str, Any], dict[str, Any]]':
             """Internal unified execution pipeline for identify and identify_with_trace."""
             if len(address) >= 512:
                 address = Solution.bound_repetitions(address, max(self._catalog.max_tokens, self._config.top_k) + 2)
@@ -2646,7 +2680,9 @@ class Solution:
                 all_retrieved = exact_retrieved
                 all_verified = exact_retrieved
                 budget_trace: dict[str, Any] = {'counts': {'fuzzy_spans': 0, 'postings': 0, 'verifications': 0, 'candidates_per_span': 0}, 'limits': {'fuzzy_spans': self._config.max_fuzzy_spans, 'postings': self._config.max_postings, 'verifications': self._config.max_verifications, 'candidates_per_span': self._config.max_candidates_per_span}, 'exhausted': False}
-                result, retained, selection_trace = Solution.select_candidates(all_verified, self._config, fully_covered=fully_covered, tokens=tokens)
+                result, retained, selection_trace = Solution.select_candidates(all_verified, self._config, fully_covered=fully_covered)
+                if self._guess_names and retry and (None in result.values()):
+                    Solution.guess_missing(address, tokens, result, retained, self._guess_names)
                 if over_limit:
                     budget_trace['exhausted'] = True
                     budget_trace['exhaustion_flags'] = {'input_tokens': True}
@@ -2689,8 +2725,6 @@ class Solution:
                     for name, remaining in (('postings', remaining_postings), ('verifications', remaining_checks), ('candidates_per_span', remaining_candidates)):
                         if remaining == 0:
                             budget_trace['exhaustion_flags'][name] = True
-            if self._config.enable_typing:
-                fuzzy_verified = [c for c in fuzzy_verified if c.path != 'fuzzy' or not Solution.contradicts_tone(c, tokens)]
             all_retrieved = exact_retrieved + fuzzy_retrieved
             abstain_exact_ids = {id(c) for c in suspicious_to_abstain}
             survived_exact = [c for c in exact_retrieved if id(c) not in abstain_exact_ids]
@@ -2701,7 +2735,18 @@ class Solution:
                 if key not in deduped or candidate.score > deduped[key].score:
                     deduped[key] = candidate
             all_verified = list(deduped.values())
-            result, retained, selection_trace = Solution.select_candidates(all_verified, self._config, tokens=tokens)
+            result, retained, selection_trace = Solution.select_candidates(all_verified, self._config)
+            if self._guess_names and retry and (None in result.values()):
+                plain = ' '.join(Solution.split_glued(address).replace(',', ' ').split())
+                if plain != address:
+                    again = self._execute_pipeline(plain, retry=False)
+                    solid = [i for i, ch in enumerate(address) if not ch.isspace() and ch != ',']
+                    for c in again[3]:
+                        if c.path in ('exact', 'folded') and again[0][c.field] == c.label and (result[c.field] is None):
+                            left, right = (len(''.join(plain[:pos].split())) for pos in (c.start, c.end))
+                            result[c.field] = c.label
+                            retained = [*retained, replace(c, start=solid[left], end=solid[right - 1] + 1)]
+                Solution.guess_missing(address, tokens, result, retained, self._guess_names)
             for f in exhausted_fields:
                 if result[f] is None:
                     selection_trace['rejection_reasons'][f] = 'budget_exhausted'

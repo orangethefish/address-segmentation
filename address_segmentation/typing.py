@@ -5,7 +5,6 @@ must agree with the candidate; absent accents remain unspecified. Compact matchi
 removes whitespace only, never punctuation or numeric separators. These paths use
 hash lookups and share the recovery span, postings, and verification budgets.
 """
-from bisect import bisect_left
 from dataclasses import dataclass
 import re
 import unicodedata
@@ -34,8 +33,7 @@ class Hypothesis:
     changed: bool
 
 
-NON_VIETNAMESE_ENDING = re.compile(r"(?:[bdfgjklqrsvwxz]|[bcdfghjklmnpqrstvwxyz][cmpt])$")
-VNI_INNER_TONE = re.compile(r"(?<=[aeiouy])[1-5](?=(?:ch|ng|nh|[cmnpt])$)")
+VNI_INNER_TONE = re.compile(r"(?<=[aeiouy678])[1-5](?=[aeiouy678]*(?:ch|ng|nh|[cmnpt])$|[aeiouy678]+$)")
 TELEX_INNER_TONE = re.compile(
     r"[aeiouy]w?([sfrxj])(?=(?:w?(?:ch|ng|nh|[cmnpt])|w|[aeiouy]{1,2}(?:ch|ng|nh|[cmnpt])?)$)"
     r"|[aeiouy]w?n([sfrxj])(?=[gh]$)"
@@ -342,36 +340,3 @@ def recover_typing(
                     reasons=(mode + '_verified',) + (('extension_recovery',) if span.is_extension_of else ())))
     return retrieved, verified, {'counts': counts, 'limits': limits, 'exhausted': any(flags.values()),
                                 'exhaustion_flags': flags}, fields, [c for c in suspicious if c.field in fields]
-
-
-def contradicts_tone(candidate: Candidate, tokens: list[Token]) -> bool:
-    """Prevent ordinary edit deletion from overriding an explicit residual tone."""
-    start = bisect_left(tokens, candidate.start, key=lambda token: token.start)
-    end = bisect_left(tokens, candidate.end, lo=start, key=lambda token: token.start)
-    window = tokens[start:end]
-    words = [token.nfc for token in window if token.end <= candidate.end]
-    targets = (candidate.entry.nfc_tokens, candidate.entry.body_nfc_tokens)
-    if candidate.body_start is not None:
-        for index, token in enumerate(window):
-            if token.start <= candidate.body_start < token.end:
-                words = words[index:]
-                words[0] = normalize_nfc(token.text[candidate.body_start-token.start:]).casefold()
-                break
-        targets = (candidate.entry.body_nfc_tokens,)
-    for target in targets:
-        if len(target) > len(words):
-            continue
-        observed = words[-len(target):]
-        for mode in ('telex', 'vni'):
-            for word, canonical in zip(observed, target):
-                h = decode_token(word, mode)
-                if h.tone and fold_accents(h.text) == fold_accents(canonical):
-                    # English plurals may be a literal final s. Restrict the
-                    # exception to ASCII street names with a non-Vietnamese coda.
-                    if (candidate.field == "street" and candidate.label.isascii()
-                            and word == canonical + "s" and NON_VIETNAMESE_ENDING.search(canonical)):
-                        continue
-                    tones = {c for c in unicodedata.normalize('NFD', canonical) if c in TONES.values()}
-                    if tones != {h.tone}:
-                        return True
-    return False
