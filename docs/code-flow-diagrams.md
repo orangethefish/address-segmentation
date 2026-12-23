@@ -63,7 +63,7 @@ flowchart TD
 
 ## 3. Luồng Tổng Thể `AddressMatcher._execute_pipeline(address)`
 
-Hàm điều phối trung tâm [`_execute_pipeline`](../address_segmentation/matcher.py#L117-L299) chạy tuần tự qua 7 bước từ chuỗi thô tới kết quả 3 trường:
+Hàm điều phối trung tâm [`_execute_pipeline`](../address_segmentation/matcher.py#L117-L299) chạy tuần tự qua 8 bước từ chuỗi thô tới kết quả 3 trường:
 
 ```mermaid
 flowchart TD
@@ -83,7 +83,10 @@ flowchart TD
     RF --> RT["Bước 6c: recover_typing (dùng ngân sách còn lại)"]
     RT --> CT["Chính sách cạn ngân sách (abstain)"]
     CT --> SE
-    SE --> OUT["Trả về dict tươi: street, ward, province"]
+    SE --> GM{"Còn trường None và enable_guess?"}
+    GM -- Có --> GU["Bước 8: tách chữ dính, dò lại một lần, rồi guess_missing (guess.py)"]
+    GM -- Không --> OUT["Trả về dict tươi: street, ward, province"]
+    GU --> OUT
 ```
 
 ### Diễn giải chi tiết từng bước trước Stage C

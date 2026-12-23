@@ -47,7 +47,7 @@ python3 -m tools.qa_release_checker --output-dir reports/qa-release-final
 python3 -m tools.probe_teacher_v2
 python3 -m tools.probe_teacher_v2 --boundaries
 
-# 3. Toàn bộ bộ unit test native của repo (228 tests)
+# 3. Toàn bộ bộ unit test native của repo (230 tests)
 python3 -m unittest discover -s tests -p 'test_*.py'
 
 # 4. Benchmark hiệu năng chuyên sâu
@@ -92,8 +92,8 @@ flowchart LR
 | `INIT04_non_string_entry` | P0 | **PASS** | `build_submission.py:18-48` | Chèn `None` vào trong danh sách từ điển → đã bỏ qua an toàn trong `Solution.__init__`. |
 | `INIT05_nfc_nfd_duplicate_self_tie` | P1 | **PASS** | `build_submission.py:18-48` | Nạp cùng 1 tên đường ở cả 2 dạng NFC và NFD → đã khử trùng theo NFC ngay khi nạp để không tự hòa điểm. |
 | `INIT06_whitespace_padded_label` | P2 | **SUSPECT** | `catalog.py:189` | Nhãn từ điển có khoảng trắng thừa `' Hà Nội '` → cảnh báo nhãn trả về giữ nguyên khoảng trắng gốc của từ điển. |
-| `PROC01_none_input` | P2 | **SUSPECT** | `matcher.py:301` | Gọi `process(None)` → raise `TypeError` theo đúng hợp đồng đầu vào `str`. |
-| `PROC02_int_input` | P2 | **SUSPECT** | `matcher.py:301` | Gọi `process(12345)` → raise `TypeError` theo đúng hợp đồng đầu vào `str`. |
+| `PROC01_none_input` | P2 | **PASS** | `build_submission.py` | Đầu vào không phải chuỗi → trả ba trường `None`, không làm dừng notebook. |
+| `PROC02_int_input` | P2 | **PASS** | `build_submission.py` | Đầu vào không phải chuỗi → trả ba trường `None`, không làm dừng notebook. |
 | `PROC03_empty_string` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process("")` → trả về ba trường `None`, không crash. |
 | `PROC04_punct_only` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process(",,, ;;; ---")` → chỉ có dấu phân cách, trả về 3 trường `None`. |
 | `PROC05_emoji_only` | P1 | **PASS** | `build_submission.py:36-48` | Gọi `process("🏠🚗📍")` → chuỗi emoji không có token chữ/số, trả rỗng an toàn. |
@@ -106,20 +106,20 @@ flowchart LR
 
 ---
 
-## 4. Chi Tiết Gate 2 & 3: Toàn Bộ 103/103 QA Corner Cases (`97/103 PASS`, 100% Tầng 1 & Tầng 2 PASS)
+## 4. Chi Tiết Gate 2 & 3: Toàn Bộ 103/103 QA Corner Cases (`95/103 PASS`)
 
-### 4.1. `Cat1_MissingField_Traps` (`16/18 PASS` — Bẫy khuyết trường & ảo giác bịa nhãn)
+### 4.1. `Cat1_MissingField_Traps` (`14/18 PASS` — Bẫy khuyết trường & ảo giác bịa nhãn)
 
 | Case ID | Dict | Đầu vào (Input) | Kỳ vọng (`street \| ward \| province`) | Trạng thái (`b5d593a`) | Ý nghĩa chi tiết (Meaning Detail) |
 |---|---|---|---|---|---|
-| `MF01_unlisted_ward_tan_dinh` | `public` | `12 inh Công Tráng, Phường Tân Định, Thành phố Hồ Chí Minh` | `Đinh Công Tráng \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển `Tân Định` không còn bị Stage D bịa thành `Tân Ninh` nhờ bộ lọc dấu NFC. |
+| `MF01_unlisted_ward_tan_dinh` | `public` | `12 inh Công Tráng, Phường Tân Định, Thành phố Hồ Chí Minh` | `Đinh Công Tráng \|  \| Hồ Chí Minh` | **FAIL** | Bản này trả `Đinh Công Tráng \| Tân Ninh \| Hồ Chí Minh`; đánh đổi đã biết (mục 8). |
 | `MF02_unlisted_ward_ben_thanh` | `public` | `12 Lê Duẩn, Phường Bến Thành, Thành phố Hồ Chí Minh` | `Lê Duẩn \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển `Bến Thành` không còn bị Stage D bịa thành `Tiến Thành`. |
 | `MF03_unlisted_ward_da_kao` | `public` | `12 Lê Duẩn, Phường Đa Kao, Thành phố Hồ Chí Minh` | `Lê Duẩn \|  \| Hồ Chí Minh` | **PASS** | Phường ngoài từ điển ngắn `Đa Kao` trả về `None`. |
 | `MF04_unlisted_ward_hang_dao` | `public` | `12 Lê Duẩn, Phường Hàng Đào, Thành phố Hà Nội` | `Lê Duẩn \|  \| Hà Nội` | **PASS** | Phường cũ ngoài từ điển `Hàng Đào` trả về `None`. |
 | `MF05_unlisted_ward_roman_IV` | `roman_an` | `123 Nguyễn Trãi, Phường IV, Thành phố Hồ Chí Minh` | `Nguyễn Trãi \|  \| Thành phố Hồ Chí Minh` | **PASS** | Số La Mã `Phường IV` không bị edit-distance 2 ép về `Phường An`. |
 | `MF06_unlisted_ward_roman_IX` | `roman_an` | `123 Nguyễn Trãi, Phường IX, Thành phố Hồ Chí Minh` | `Nguyễn Trãi \|  \| Thành phố Hồ Chí Minh` | **PASS** | Số La Mã `Phường IX` không bị ép về `Phường An`. |
 | `MF07_unlisted_ward_ha_giang` | `public` | `123 Đường Lê Lai, Phường Hà Giang, Tỉnh Tuyên Quang` | `Lê Lai \|  \| Tuyên Quang` | **PASS** | `Phường Hà Giang` ngoài từ điển không bị viết tắt `ha` ghép ảo thành `Hương An`. |
-| `MF08_unlisted_street_ha_dong_cross` | `public` | `123 Đường An Lạc, Phường Hà Đông, Thành phố Hà Nội` | ` \|  \| Hà Nội` | **PASS** | `Hà Đông` ngoài từ điển không còn bị Stage D bịa thành `Hạ Long` ở `ward`. |
+| `MF08_unlisted_street_ha_dong_cross` | `public` | `123 Đường An Lạc, Phường Hà Đông, Thành phố Hà Nội` | ` \|  \| Hà Nội` | **FAIL** | Bản này trả `None \| Hạ Long \| Hà Nội`; đánh đổi đã biết (mục 8). |
 | `MF09_missing_ward_street_only_quang_trung` | `missing_ward_collision` | `50 Quang Trung, Thành phố Đà Nẵng` | `Quang Trung \|  \| Thành phố Đà Nẵng` | **PASS** | Nhờ thưởng `+5.0` ngữ cảnh đường sau số nhà đầu câu (`follows_leading_house_or_alley`), `Quang Trung` thắng đúng `street`. |
 | `MF10_missing_ward_second_street_steals` | `cross_theft` | `123 Trần Hưng Đạo, gần Nguyễn Trãi, Hà Nội` | `Trần Hưng Đạo \|  \| Hà Nội` | **FAIL** | *(Tầng 3)* Khuyết phường nhưng có thêm tên đường thứ 2 (`gần Nguyễn Trãi`) nên nhận `Nguyễn Trãi` vào `ward` theo luật không phân cấp. |
 | `MF11_missing_province_khu_dt_hallucinates` | `initials_trap` | `Số 10, Khu ĐT Dịch Vọng, Phường Dịch Vọng` | ` \| Phường Dịch Vọng \| ` | **PASS** | `ĐT` sau `Khu` không còn bị nhận nhầm thành `Đồng Tháp`. |
@@ -181,7 +181,7 @@ flowchart LR
 | `MK10_embedded_marker_pho_hien` | `public` | `12 Lê Duẩn, Phường Phố Hiếns, Tỉnh Hưng Yên` | `Lê Duẩn \| Phố Hiến \| Hưng Yên` | **PASS** | Tên phường bắt đầu bằng `Phố` (`Phố Hiến`) + typo. |
 | `MK11_embedded_abbreviated_duong` | `public` | `Ngõ Số 177 Đ. Quang Trung, Phường Quang Trung, Tỉnh Thanh Hóa` | `Ngõ Số 177 Đường Quang Trung \| Quang Trung \| Thanh Hóa` | **PASS** | Tên đường có chữ `Đ.` viết tắt nằm giữa (`Ngõ Số 177 Đ. Quang Trung`). |
 | `MK12_embedded_xa_dan_typo` | `xadan` | `123 Xã Đànn, Phường Bến Thành, Hà Nội` | `Xã Đàn \| Phường Bến Thành \| Hà Nội` | **PASS** | `extract_spans` giữ thêm outer literal span cho `"xa"` sau số nhà `123` → khôi phục đúng `Xã Đàn`. |
-| `MK13_joined_marker_abbrev_first_word` | `public` | `76 Pham V Chanh, PC L, TPD N` | `Phạm Viết Chánh \|  \| ` | **PASS** | Viết tắt nhiều nghiệm abstain thành `None`, giữ nguyên đường duy nhất `Phạm Viết Chánh`. |
+| `MK13_joined_marker_abbrev_first_word` | `public` | `76 Pham V Chanh, PC L, TPD N` | `Phạm Viết Chánh \|  \| Đà Nẵng` | **PASS** | `TP DN` là Đà Nẵng vì Đồng Nai không phải thành phố; `PC L` có ba phường nên giữ `None`. |
 
 ### 4.5. `Cat5_Delimiters_And_Unicode` (`11/12 PASS` — Dấu phân cách `/ - | .`, thiếu dấu phẩy & Unicode)
 
@@ -214,18 +214,18 @@ flowchart LR
 | `NM08_ethnic_dran_no_apos` | `ethnic` | `12 Lê Lợi, TT. DRan, Lâm Đồng` | `Lê Lợi \| Thị trấn D'Ran \| Lâm Đồng` | **PASS** | Mất dấu nháy đơn trong tên dân tộc ngắn `D'Ran` (`DRan`). |
 | `NM09_ethnic_ea_hleo_apos_vs_no_apos` | `ethnic_no_apos` | `12 Lê Lợi, Xã Ea H'leo, Đắk Lắk` | `Lê Lợi \| Xã Ea Hleo \| Đắk Lắk` | **PASS** | Input có dấu nháy đơn `Ea H'leo` khớp từ điển viết liền `Ea Hleo`. |
 
-### 4.7. `Cat7_Typing_And_Loanwords` (`12/15 PASS` — Bộ gõ Telex/VNI, từ mượn tiếng Anh & dấu cũ/mới)
+### 4.7. `Cat7_Typing_And_Loanwords` (`15/15 PASS` — Bộ gõ Telex/VNI, từ mượn tiếng Anh & dấu cũ/mới)
 
 | Case ID | Dict | Đầu vào (Input) | Kỳ vọng (`street \| ward \| province`) | Trạng thái (`b5d593a`) | Ý nghĩa chi tiết (Meaning Detail) |
 |---|---|---|---|---|---|
 | `TY01_loanword_unis_roads` | `public` | `12 UNIS Roads, Phường Tây Hồ, Thành phố Hà Nội` | `UNIS Road \| Tây Hồ \| Hà Nội` | **PASS** | Từ tiếng Anh `Roads` được `NON_VIETNAMESE_ENDING` bảo vệ khỏi `contradicts_tone`. |
 | `TY02_loanword_exports` | `public` | `12 Exports, Phường Cẩm Lệ, Thành phố Đà Nẵng` | `Export \| Cẩm Lệ \| Đà Nẵng` | **PASS** | Từ tiếng Anh `Exports` tránh hiểu nhầm `'s'` là dấu sắc Telex. |
-| `TY03_loanword_yersins` | `loanword_yersin` | `123 Yersins, Phường Bến Thành, Hà Nội` | `Yersin \| Phường Bến Thành \| Hà Nội` | **FAIL** | *(Tầng 3)* `Yersin` kết thúc bằng `'n'` (coda tiếng Việt hợp lệ) nên không mở ngoại lệ để giữ an toàn cho Telex tiếng Việt. |
+| `TY03_loanword_yersins` | `loanword_yersin` | `123 Yersins, Phường Bến Thành, Hà Nội` | `Yersin \| Phường Bến Thành \| Hà Nội` | **PASS** | Đúng từ bản `feat/Nhat`. |
 | `TY04_short_telex_tp_hues` | `public` | `12 Lê Duẩn, Phường Phú Xuân, TP. Hues` | `Lê Duẩn \| Phú Xuân \| Huế` | **PASS** | Tên tỉnh ngắn 3 chữ `Huế` gõ Telex `Hues` có marker `TP.`. |
 | `TY05_short_vni_tp_hue61` | `public` | `12 Lê Duẩn, Phường Phú Xuân, TP. Hue61` | `Lê Duẩn \| Phú Xuân \| Huế` | **PASS** | Tên tỉnh ngắn 3 chữ `Huế` gõ VNI `Hue61` có marker `TP.`. |
-| `TY06_short_len2_ys` | `short_len2` | `123 Ys Yeen, Phường Ỷ La, Hà Nội` | `Ý Yên \| Phường Ỷ La \| Hà Nội` | **FAIL** | *(Tầng 3)* Âm tiết 2 ký tự `Ys` giữ ngưỡng `len(text) > 2` để tránh dương tính giả trên viết tắt 2 chữ cái. |
+| `TY06_short_len2_ys` | `short_len2` | `123 Ys Yeen, Phường Ỷ La, Hà Nội` | `Ý Yên \| Phường Ỷ La \| Hà Nội` | **PASS** | Đúng từ bản `feat/Nhat`. |
 | `TY07_literal_oo_plus_telex_muong_toong` | `public` | `12 Lê Duẩn, Phường muwowngf toong, Tỉnh Điện Biên` | `Lê Duẩn \| Mường Toong \| Điện Biên` | **PASS** | Giữ nguyên `'oo'` thật trong `Toong` khi đi kèm từ Telex `muwowngf`. |
-| `TY08_telex_ooo_escape_boong` | `telex_ooo` | `10 Lê Lợi, Xã Boooongf, Lạng Sơn` | `Lê Lợi \| Xã Boòng \| Lạng Sơn` | **FAIL** | *(Tầng 3)* Gõ thoát `'ooo'` trong Unikey (`Boooongf`), trường hợp cực hiếm. |
+| `TY08_telex_ooo_escape_boong` | `telex_ooo` | `10 Lê Lợi, Xã Boooongf, Lạng Sơn` | `Lê Lợi \| Xã Boòng \| Lạng Sơn` | **PASS** | Đúng từ bản `feat/Nhat`. |
 | `TY09_telex_free_w_truong_son` | `public` | `12 Đường Truongwf Sơn, Phường Cẩm Lệ, Thành phố Đà Nẵng` | `Trường Sơn \| Cẩm Lệ \| Đà Nẵng` | **PASS** | Gõ tự do chữ `'w'` đặt cuối từ (`Truongwf`). |
 | `TY10_telex_standalone_w_tu` | `public` | `10 Lý Twj Trọng, Phường Bồ Đề, Thành phố Hà Nội` | `Lý Tự Trọng \| Bồ Đề \| Hà Nội` | **PASS** | Chữ `'w'` đứng một mình thay `'ư'` (`Twj` → `Tự`). |
 | `TY11_vni_mid_syllable_digits` | `public` | `123 Nguye4n Trãi, Phường Bồ Đề, Thành phố Hà Nội` | `Nguyễn Trãi \| Bồ Đề \| Hà Nội` | **PASS** | Gõ VNI đặt số dấu thanh giữa âm tiết (`Nguye4n`) qua `VNI_INNER_TONE`. |
@@ -234,17 +234,17 @@ flowchart LR
 | `TY14_old_vs_new_tone_tie` | `tone_tie` | `10 Lê Lợi, Phường An Hoà, Khánh Hòa` | `Lê Lợi \| Phường An Hòa \| Khánh Hòa` | **PASS** | `normalize_nfc` chuẩn hóa dấu thanh kiểu cũ sang kiểu mới trên âm tiết mở (`Hoà` → `Hòa`) mà không làm hỏng âm tiết đóng (`Hoàn`, `Hoàng`, `Toản`). |
 | `TY15_contradicts_tone_false_neg_mid` | `public` | `12 Lê Duẩn, Phường Thuyr Xuân, Thành phố Huế` | `Lê Duẩn \| Thủy Xuân \| Huế` | **PASS** | Gõ Telex thanh điệu `Thuyr` kết hợp với `contradicts_tone`. |
 
-### 4.8. `Cat8_Selection_And_Legacy` (`8/8 PASS` — Bẫy chọn lọc `select.py`, ghi chú giao hàng & địa danh 3 cấp cũ)
+### 4.8. `Cat8_Selection_And_Legacy` (`5/8 PASS` — Bẫy chọn lọc `select.py`, ghi chú giao hàng & địa danh 3 cấp cũ)
 
 | Case ID | Dict | Đầu vào (Input) | Kỳ vọng (`street \| ward \| province`) | Trạng thái (`b5d593a`) | Ý nghĩa chi tiết (Meaning Detail) |
 |---|---|---|---|---|---|
 | `SL01_delivery_note_marked_street` | `public` | `12 Lê Duẩn, Phường Bồ Đề, Thành phố Hà Nội (gần đường Quang Trung)` | `Lê Duẩn \| Bồ Đề \| Hà Nội` | **PASS** | Ghi chú `(gần đường Quang Trung)` bị `DELIVERY_NOTE` loại bỏ. |
 | `SL02_delivery_note_province_vs_initials` | `public` | `12 Lê Duẩn, Phường Bồ Đề, TP. HCM (gửi từ Hà Nội)` | `Lê Duẩn \| Bồ Đề \| Hồ Chí Minh` | **PASS** | Ghi chú `(gửi từ Hà Nội)` bị cắt sạch, giữ đúng `TP. HCM`. |
 | `SL03_legacy_district_hijacks_ward` | `public` | `12 Đường Lý Thường Kiệt, Phường Hàng Đào, Quận Hoàn Kiếm, Hà Nội` | `Lý Thường Kiệt \|  \| Hà Nội` | **PASS** | `Quận Hoàn Kiếm` bị chặn bởi `conflicts_with_marker`, không cướp `ward`. |
-| `SL04_legacy_tp_nha_trang_hijacks` | `legacy_3tier` | `10 Trần Phú, TP. Nha Trang, Khánh Hòa` | `Trần Phú \|  \| Khánh Hòa` | **PASS** | `TP. Nha Trang` bị chặn bởi `conflicts_with_marker`, không lọt vào `ward="Nha Trang"`. |
-| `SL05_folded_longer_kills_exact_shorter` | `tone_tie` | `123 Trần Hưng Đạo, Phường An Bình Đống, Hà Nội` | `Trần Hưng Đạo \| Phường An Bình \| Hà Nội` | **PASS** | `_has_conflicting_accents` trong `select.py` ngăn `Phường An Bình Đồng` (`folded`, `75.0`) xóa `Phường An Bình` (`exact`, `125.0`). |
+| `SL04_legacy_tp_nha_trang_hijacks` | `legacy_3tier` | `10 Trần Phú, TP. Nha Trang, Khánh Hòa` | `Trần Phú \|  \| Khánh Hòa` | **FAIL** | Bản này trả `Trần Phú \| Nha Trang \| Khánh Hòa`; đánh đổi đã biết (mục 8). |
+| `SL05_folded_longer_kills_exact_shorter` | `tone_tie` | `123 Trần Hưng Đạo, Phường An Bình Đống, Hà Nội` | `Trần Hưng Đạo \| Phường An Bình \| Hà Nội` | **FAIL** | Bản này trả `Trần Hưng Đạo \| Phường An Bình Đồng \| Hà Nội`; đánh đổi đã biết (mục 8). |
 | `SL06_conjunction_ampersand_asymmetry` | `lang_conj` | `Góc đường Láng & Trần Hưng Đạo, Hà Nội` | ` \|  \| Hà Nội` | **PASS** | Liên từ `&` lan truyền marker `đường` đồng đều để tự hòa điểm & abstain `street`. |
-| `SL07_conjunction_has_prefix_asymmetry` | `lang_conj` | `Góc đường Láng và Trần Hưng Đạo, Hà Nội` | ` \|  \| Hà Nội` | **PASS** | Liên từ `và` lan truyền đồng đều kể cả bonus `has_prefix=+5.0`. |
+| `SL07_conjunction_has_prefix_asymmetry` | `lang_conj` | `Góc đường Láng và Trần Hưng Đạo, Hà Nội` | ` \|  \| Hà Nội` | **FAIL** | Bản này trả `Trần Hưng Đạo \| None \| Hà Nội`; đánh đổi đã biết (mục 8). |
 | `SL08_topk8_overflow_ties_prunes_field` | `public` | `12 Lê Duẩn, Phường Bồ Đề, Hà Nội, Hà Nội, ... (9 lần)` | `Lê Duẩn \| Bồ Đề \| Hà Nội` | **PASS** | Khi cùng 1 nhãn lặp `9` lần (`> top_k=8`), `select.py` gộp lặp đồng nhất thay vì prune mất `province`. |
 
 ### 4.9. `Cat9_FastPath_And_Budgets` (`4/4 PASS` — Bẫy Fast-Path & Cạn ngân sách Stage D)
@@ -299,7 +299,7 @@ Công cụ `probe_teacher_v2.py` sinh biến thể trực tiếp từ `public.js
 
 ---
 
-## 7. Bản Đồ 17 File Unit Test Native Của Repo (`228 tests` trong `11.95s`)
+## 7. Bản Đồ 18 File Unit Test Native Của Repo (`230 tests`)
 
 | File test | Số test | Phạm vi & Mục tiêu kiểm thử |
 |---|---:|---|
@@ -314,9 +314,34 @@ Công cụ `probe_teacher_v2.py` sinh biến thể trực tiếp từ `public.js
 | [`test_investigation.py`](../tests/test_investigation.py) | 15 | Hồi quy các lỗi phát hiện trong đợt audit tháng 11/2026 (`INVESTIGATION.md`). |
 | [`test_recovery_review.py`](../tests/test_recovery_review.py) | 5 | Rà soát hồi quy phục hồi Stage D trên các mẫu đánh giá nội bộ. |
 | [`test_recovery_sweep.py`](../tests/test_recovery_sweep.py) | 6 | Kiểm tra tính hợp lệ của diagnostic sweep các đột biến ký tự. |
-| [`test_typing.py`](../tests/test_typing.py) | 8 | Chế độ `compact`, `telex`, `vni`, `contradicts_tone` và giới hạn work budget Stage E. |
+| [`test_typing.py`](../tests/test_typing.py) | 8 | Chế độ `compact`, `telex`, `vni`, giới hạn work budget Stage E. |
 | [`test_input_recovery.py`](../tests/test_input_recovery.py) | 16 | Hồi quy khôi phục đầu vào (dấu gạch, xuyệt, marker dính, typo) trên bộ từ điển Teacher v2. |
 | [`test_teacher_v2.py`](../tests/test_teacher_v2.py) | 7 | Kiểm tra `joined_markers`, bộ dữ liệu Teacher v2 và cấu trúc đóng gói `Group_01`. |
 | [`test_probe_teacher_v2.py`](../tests/test_probe_teacher_v2.py) | 5 | Tự kiểm tra trình sinh biến thể `probe_teacher_v2.py` (không phụ thuộc độ chính xác matcher). |
 | [`test_prepared.py`](../tests/test_prepared.py) | 11 | Kiểm thử biên dịch từ điển `PreparedMatcher` *(1 error trên Python 3.12 do `marshal allow_code=False`)*. |
-| [`test_qa_corner_cases.py`](../tests/test_qa_corner_cases.py) | 12 | Bộ regression 103 corner cases QA + 3 test crash `__init__` nhắm trực tiếp vào `Group_01.Solution` (`97/103 PASS`, chỉ còn 6 ca Tầng 3). |
+| [`test_qa_corner_cases.py`](../tests/test_qa_corner_cases.py) | 12 | Bộ regression 103 corner cases QA + 3 test crash `__init__` nhắm trực tiếp vào `Group_01.Solution` (`95/103 PASS`; ca biết là sai nằm trong `KNOWN_WRONG`). |
+| [`test_guess.py`](../tests/test_guess.py) | 2 | Đoán tên gần giống, tên viết tắt (`hcm`, `đường nvc`), tên ngoài danh sách phải là `None`. |
+
+---
+
+## 8. Cập Nhật Nhánh `feat/Nhat`
+
+**Thay đổi**
+- `process()` trả `None` cho trường không có, và không bao giờ ném lỗi.
+- [`guess.py`](../address_segmentation/guess.py) điền trường còn trống bằng tên gần giống nhất, nhận tên viết tắt, và tra tỉnh viết tắt ở cuối địa chỉ.
+- Bỏ `contradicts_tone` (nhầm chữ s/f/r/x/j gõ thừa là dấu Telex), bỏ chốt chặn dấu ở Stage D và ngoại lệ dấu trong `select.py` (làm mất tên dài hơn).
+
+**Kết quả đo** (`public.json`: 600/600; QA: 95/103 ca, 301/309 trường). Bảng dưới là % trường đúng trên địa chỉ tự sinh lỗi, không phải dữ liệu private:
+
+| Số lỗi gõ | `caf19a1` | `feat/Nhat` |
+|---|---:|---:|
+| 1 | 96.8 | 99.4 |
+| 2–3 | 86.5 | 97.4 |
+| 4–5 | 69.3 | 91.4 |
+| 6–8 | 51.0 | 80.5 |
+
+**Đánh đổi:** tên viết sạch nhưng ngoài danh sách đôi khi bị điền tên gần giống. Phường trả đúng `None` khoảng 83–86% (trước 92–93%), đường khoảng 71–79% (trước 90–97%). Muốn chặt hơn thì tăng `GUESS_FLOOR`.
+
+**Viết tắt trùng nhau** đoán theo tên phổ biến: `ĐN` → Đà Nẵng, `tỉnh ĐN` → Đồng Nai, `QN` → Quảng Ninh, `TN` → Thái Nguyên, `LC` → Lào Cai.
+
+**Chạy notebook ngoài Colab:** cell tải dữ liệu cần `bash` (zsh báo `no matches found`) và `gdown` 5.x (bản 7 đã bỏ `--fuzzy`).
